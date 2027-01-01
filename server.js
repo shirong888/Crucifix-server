@@ -609,3 +609,451 @@ api = function(req, res, url, body) {
 
     return roomsOldApi(req, res, url, body);
 };
+
+// CRUCIFIX v0.5.0 — persistent accounts and cosmetic shop
+const shopItems = {
+    crimson: { name: 'Crimson Hood', kind: 'avatar', cost: 50, color: '#b95260' },
+    frost: { name: 'Frost Hood', kind: 'avatar', cost: 75, color: '#83c9e7' },
+    royal: { name: 'Royal Hood', kind: 'avatar', cost: 125, color: '#a68ade' },
+    ember: { name: 'Ember Scythe', kind: 'scythe', cost: 80, color: '#ff9261' },
+    spectral: { name: 'Spectral Scythe', kind: 'scythe', cost: 150, color: '#7de9bf' },
+    obsidian: { name: 'Obsidian Scythe', kind: 'scythe', cost: 250, color: '#b08cf1' }
+};
+
+const accountDbUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const accountDbKey = process.env.SUPABASE_KEY || '';
+const accountFields = 'username,rubies,owned,avatar,scythe';
+const accountTokens = new Map(), accountLimits = new Map();
+
+let accountHashes = 0;
+
+function accountFail(message, status = 400) {
+    throw Object.assign(new Error(message), { status });
+}
+
+async function accountDb(path, method = 'GET', body) {
+    if (!accountDbUrl || !accountDbKey)
+        accountFail('Accounts are not configured on this server.', 503);
+
+    const headers = {
+        apikey: accountDbKey,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+    };
+
+    if (accountDbKey.startsWith('eyJ'))
+        headers.Authorization = 'Bearer ' + accountDbKey;
+
+    const response = await fetch(accountDbUrl + '/rest/v1/' + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(10000),
+        redirect: 'error'
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+        if (data.code === '23505')
+            accountFail('Username already exists.', 409);
+
+        if (['Not enough rubies', 'Item not owned'].includes(data.message))
+            accountFail(data.message);
+
+        accountFail('Account database unavailable. Try again.', 503);
+    }
+
+    return data;
+}
+
+function accountProfile(a) {
+    return {
+        username: a.username,
+        rubies: a.rubies,
+        owned: a.owned,
+        avatar: a.avatar,
+        scythe: a.scythe
+    };
+}
+
+async function accountRead(u, password = false) {
+    const rows = await accountDb(
+        'crucifix_accounts?username=eq.' +
+        encodeURIComponent(u) +
+        '&select=' + accountFields +
+        (password ? ',password_hash' : '')
+    );
+
+    return rows[0];
+}
+
+function accountLimit(key, max) {
+    const now = Date.now();
+    const entry = accountLimits.get(key);
+
+    if (!entry || entry.until <= now) {
+        if (accountLimits.size >= 10000)
+            accountFail('Server busy. Try again later.', 429);
+
+        accountLimits.set(key, {
+            count: 1,
+            until: now + 60000
+        });
+    } else if (++entry.count > max) {
+        accountFail('Too many attempts. Try again in a minute.', 429);
+    }
+}
+
+async function accountHash(password, salt) {
+    if (accountHashes >= 2)
+        accountFail('Login server busy. Try again shortly.', 429);
+
+    accountHashes++;
+
+    try {
+        return await new Promise((resolve, reject) => {
+            crypto.scrypt(password, salt, 32, {
+                N: 32768,
+                r: 8,
+                p: 3,
+                maxmem: 64 * 1024 * 1024
+            }, (e, hash) => e ? reject(e) : resolve(hash));
+        });
+    } finally {
+        accountHashes--;
+    }
+}
+
+function accountSession(value) {
+    if (typeof value !== 'string')
+        accountFail('Sign in first.', 401);
+
+    const s = accountTokens.get(value);
+
+    if (!s || s.until <= Date.now()) {
+        accountTokens.delete(value);
+        accountFail('Session expired. Sign in again.', 401);
+    }
+
+    return s;
+}
+
+setInterval(() => {
+    const now = Date.now();
+
+    for (const [k,v] of accountTokens)
+        if (v.until <= now) accountTokens.delete(k);
+
+    for (const [k,v] of accountLimits)
+        if (v.until <= now) accountLimits.delete(k);
+
+}, 60000).unref();
+
+async function accountRoute(req, res, url, body) {
+    const action = url.slice('/api/account/'.length);
+
+    if (action === 'register' || action === 'login') {
+        const u = typeof body.username === 'string'
+            ? body.username.toLowerCase().trim() : '';
+
+        const password = body.password;
+
+        if (!/^[a-z0-9_]{3,18}$/.test(u) ||
+            typeof password !== 'string' ||
+            password.length < 12 ||
+            password.length > 128)
+            accountFail(
+                'Username: 3–18 letters, numbers or _. Password: 12–128 characters.'
+            );
+
+        const ip = String(req.socket.remoteAddress || 'unknown');
+
+        accountLimit('auth-ip:' + ip, 30);
+        accountLimit('auth-user:' + u, 6);
+
+        if (accountTokens.size >= 2000)
+            accountFail('Server busy. Try again later.', 503);
+
+        let a;
+
+        if (action === 'register') {
+            const salt = crypto.randomBytes(16).toString('hex');
+            const hash = await accountHash(password, salt);
+
+            const rows = await accountDb('crucifix_accounts', 'POST', {
+                username: u,
+                password_hash: salt + ':' + hash.toString('hex')
+            });
+
+            a = rows[0];
+        } else {
+            a = await accountRead(u, true);
+
+            const [salt, stored] = (
+                a?.password_hash ||
+                '0'.repeat(32) + ':' + '0'.repeat(64)
+            ).split(':');
+
+            const calculated = await accountHash(password, salt);
+            const expected = Buffer.from(stored, 'hex');
+
+            if (!a ||
+                expected.length !== calculated.length ||
+                !crypto.timingSafeEqual(expected, calculated))
+                accountFail('Incorrect username or password.', 401);
+        }
+
+        const auth = rand();
+
+        accountTokens.set(auth, {
+            username: a.username,
+            until: Date.now() + 12 * 3600000
+        });
+
+        return send(res, 200, {
+            auth,
+            profile: accountProfile(a),
+            items: shopItems
+        });
+    }
+
+    const s = accountSession(body.auth);
+
+    if (action === 'logout') {
+        accountTokens.delete(body.auth);
+        return send(res, 200, { ok: true });
+    }
+
+    accountLimit('account:' + s.username, 60);
+
+    if (action === 'me') {
+        const a = await accountRead(s.username);
+
+        if (!a) accountFail('Account not found.', 401);
+
+        return send(res, 200, {
+            profile: accountProfile(a),
+            items: shopItems
+        });
+    }
+
+    if (action === 'buy' || action === 'equip') {
+        const item = body.item;
+
+        const entry =
+            typeof item === 'string' &&
+            Object.hasOwn(shopItems, item)
+                ? shopItems[item]
+                : null;
+
+        const kind = item === 'default'
+            ? body.kind
+            : entry?.kind;
+
+        if (!['avatar','scythe'].includes(kind) ||
+            (!entry && (item !== 'default' || action !== 'equip')))
+            accountFail('Invalid item.');
+
+        const a = await accountDb('rpc/crucifix_shop', 'POST', {
+            u: s.username,
+            item,
+            kind,
+            cost: entry?.cost || 0,
+            operation: action
+        });
+
+        return send(res, 200, {
+            profile: accountProfile(a),
+            items: shopItems
+        });
+    }
+
+    accountFail('Not found.', 404);
+}
+
+// Attach verified accounts to existing multiplayer sessions.
+const accountsOldEnter = enter;
+const accountsOldApi = api;
+
+let accountsEntering = null;
+
+enter = function(r, n) {
+    const a = accountsEntering;
+
+    const result = accountsOldEnter(
+        r,
+        a ? a.username : n
+    );
+
+    if (a) {
+        const session = r.sessions.get(result.token);
+
+        session.account = a.username;
+
+        session.cosmetics = {
+            avatar: a.avatar,
+            scythe: a.scythe
+        };
+
+        result.state = G.snapshot(r.game, result.id);
+    }
+
+    return result;
+};
+
+api = function(req, res, url, body) {
+    if (!url.startsWith('/api/account/') &&
+        !(['/api/create','/api/join'].includes(url) && body.accountAuth))
+        return accountsOldApi(req, res, url, body);
+
+    (async () => {
+        if (url.startsWith('/api/account/'))
+            return accountRoute(req, res, url, body);
+
+        const s = accountSession(body.accountAuth);
+
+        accountLimit('join:' + s.username, 20);
+
+        const a = await accountRead(s.username);
+
+        if (!a) accountFail('Account not found.', 401);
+
+        for (const r of rooms.values()) {
+            for (const session of r.sessions.values()) {
+                if (session.account === a.username)
+                    accountFail(
+                        'This account is already in a room. Leave it first.'
+                    );
+            }
+        }
+
+        accountsEntering = a;
+
+        try {
+            return accountsOldApi(req, res, url, body);
+        } finally {
+            accountsEntering = null;
+        }
+
+    })().catch(e => err(
+        res,
+        e.status ? e.message : 'Account service unavailable.',
+        e.status || 503
+    ));
+};
+
+// Online match rewards.
+const accountsOldStart = G.start;
+const accountsOldTick = G.tick;
+const accountsOldSnapshot = G.snapshot;
+
+G.start = function(g, forced) {
+    const ok = accountsOldStart(g, forced);
+
+    if (ok) {
+        const r = rooms.get(g.code);
+
+        const members = [...(r?.sessions.values() || [])]
+            .filter(s => s.account);
+
+        g.accountRound = {
+            id: crypto.randomUUID(),
+            count: new Set(members.map(s => s.account)).size,
+            rewards: new Map()
+        };
+    }
+
+    return ok;
+};
+
+async function accountAward(round, session, amount, attempt = 0) {
+    const reward = round.rewards.get(session.id);
+
+    try {
+        reward.balance = await accountDb(
+            'rpc/crucifix_reward',
+            'POST',
+            {
+                u: session.account,
+                rid: round.id,
+                amount
+            }
+        );
+
+        reward.status = 'paid';
+
+    } catch {
+        if (attempt < 5) {
+            setTimeout(() => {
+                accountAward(round, session, amount, attempt + 1);
+            }, 5000).unref();
+        } else {
+            reward.status = 'failed';
+        }
+    }
+}
+
+G.tick = function(g, dt) {
+    const before = g.phase;
+
+    accountsOldTick(g, dt);
+
+    if (before !== 'playing' || g.phase !== 'ended')
+        return;
+
+    const round = g.accountRound;
+    const r = rooms.get(g.code);
+
+    if (!r ||
+        !round ||
+        round.count < 2 ||
+        G.DURATION - g.remaining < 60)
+        return;
+
+    for (const s of r.sessions.values()) {
+        if (!s.account) continue;
+
+        const p = g.players.find(
+            p => p.id === s.id && !p.bot
+        );
+
+        if (!p) continue;
+
+        const won = p.killer === (g.winner === 'killer');
+        const amount = won ? 20 : 10;
+
+        round.rewards.set(s.id, {
+            amount,
+            status: 'pending'
+        });
+
+        accountAward(round, s, amount);
+    }
+};
+
+G.snapshot = function(g, id) {
+    const snap = accountsOldSnapshot(g, id);
+    const r = rooms.get(g.code);
+
+    if (r) {
+        for (const s of r.sessions.values()) {
+            const p = snap.players.find(
+                p => p.id === s.id
+            );
+
+            if (!p || !s.account) continue;
+
+            p.account = true;
+            p.avatar = s.cosmetics.avatar;
+
+            if (g.revealed && p.killer)
+                p.scythe = s.cosmetics.scythe;
+        }
+    }
+
+    if (g.phase === 'ended')
+        snap.rubyReward = g.accountRound?.rewards.get(id) || null;
+
+    return snap;
+};
