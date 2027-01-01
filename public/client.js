@@ -1,29 +1,112 @@
 'use strict';
 const $=id=>document.getElementById(id), G=Game, canvas=$('world'), ctx=canvas.getContext('2d'), map=$('map'), mc=map.getContext('2d');
 const keys=new Set();let mode=null,local=null,state=null,playerId='you',server='',token='',room='',seq=0,pollTimer=null,pollBusy=false,epoch=0,attack=false,dash=false,interact=false,mouse={x:0,y:0,active:false},cam={x:0,y:0,z:1,w:0,h:0},spectate=0,eventVersion='',lastFrame=performance.now();
+// v0.1.1: responsive local movement + interpolated remote snapshots.
+const MATCH_POLL=75, LOBBY_POLL=350;
+let prediction=null, tracks=new Map(), ping=90, lastSnapshot=0, pendingDash=false;
+let connectionKey='', hudKeys=-1, lastHud=0, actionVersion=0, lastLobby='';
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const mix=(a,b,t)=>a+(b-a)*t;
+const angleMix=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t;
+function resetMotion(){prediction=null;tracks.clear();lastSnapshot=0;pendingDash=false;hudKeys=-1;lastLobby=''}
+function walkPosition(p,dx,dy){const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/9));for(let n=0;n<steps;n++){if(G.free(p.x+dx/steps,p.y))p.x+=dx/steps;if(G.free(p.x,p.y+dy/steps))p.y+=dy/steps}}
+function sampleTrack(t,now){const f=clamp((now-t.at)/t.span,0,1);return {x:mix(t.from.x,t.to.x,f),y:mix(t.from.y,t.to.y,f),angle:angleMix(t.from.angle,t.to.angle,f)}}
+function startPrediction(p,now){prediction={id:p.id,x:p.x,y:p.y,angle:p.angle,stamina:p.stamina??100,dashCd:p.dashCd||0,dashTime:p.dashTime||0,dashAngle:p.angle,moving:false,fixX:0,fixY:0,lastMove:now,history:[]}}
+function acceptSnapshot(next,rtt=0){
+ const now=performance.now(), prev=state;
+ if(rtt>0)ping=ping*.82+clamp(rtt,1,1000)*.18;
+ if(next.phase!=='playing'||prev?.phase!=='playing')resetMotion();
+ const interval=lastSnapshot?clamp(now-lastSnapshot,55,180):MATCH_POLL;
+ state=next;
+ if(next.phase!=='playing'){lastSnapshot=now;return}
+ for(const p of next.players){if(p.id===playerId)continue;const old=tracks.get(p.id),from=old?sampleTrack(old,now):p;
+  const jump=!p.alive||G.dist(from,p)>180;
+  tracks.set(p.id,{from:jump?p:from,to:p,at:now,span:interval});
+ }
+ const p=me();
+ if(!p?.alive){prediction=null;lastSnapshot=now;return}
+ if(!prediction||prediction.id!==p.id||!lastSnapshot||now-lastSnapshot>800){startPrediction(p,now)}
+ else{
+  // Compare the authoritative snapshot with our predicted position at the
+  // estimated simulation time, not with the position drawn ahead of the server.
+  const q=prediction, target=now-clamp(ping+MATCH_POLL*.5,35,300);
+  let sample=q.history[0]||q;
+  for(const h of q.history){sample=h;if(h.at>=target)break}
+  if(now-q.lastMove>Math.max(300,ping*2))sample=q;
+  const dx=p.x-sample.x,dy=p.y-sample.y;
+  if(Math.hypot(dx,dy)>115){startPrediction(p,now)}
+  else{q.fixX=dx;q.fixY=dy;if(Math.abs(q.stamina-p.stamina)>22)q.stamina=p.stamina;
+    if(q.dashCd>0&&p.dashCd>0)q.dashCd=Math.max(q.dashCd,p.dashCd-ping/1000);}
+ }
+ lastSnapshot=now;
+}
+function visualPlayer(p,now=performance.now()){
+ if(mode!=='online'||state?.phase!=='playing'||!p.alive)return p;
+ if(p.id===playerId&&prediction)return {...p,x:prediction.x,y:prediction.y,angle:prediction.angle,moving:prediction.moving,stamina:prediction.stamina,dashTime:prediction.dashTime,dashCd:prediction.dashCd};
+ const track=tracks.get(p.id);return track?{...p,...sampleTrack(track,now)}:p
+}
+function predictFrame(dt,now){
+ const p=me(),q=prediction;if(!q||!p?.alive||state?.phase!=='playing'||now-lastSnapshot>800)return;
+ const i=movementInput();q.angle=i.angle;q.dashCd=Math.max(0,q.dashCd-dt);
+ q.dashTime=Math.max(0,q.dashTime-dt);
+ if(pendingDash&&state.role==='killer'&&state.revealed&&q.dashCd<=0){q.dashCd=6;q.dashTime=.24;q.dashAngle=i.angle}
+ pendingDash=false;
+ let x=i.x,y=i.y,len=Math.hypot(x,y);if(len>1){x/=len;y/=len}
+ let sprint=i.sprint&&len>.1&&q.stamina>2,speed=sprint?220:151;if(state.role==='killer'&&state.revealed)speed+=12;
+ q.stamina=clamp(q.stamina+dt*(sprint?-27:17),0,100);
+ if(q.dashTime>0){x=Math.cos(q.dashAngle);y=Math.sin(q.dashAngle);speed=700}
+ q.moving=Math.hypot(x,y)>.1;if(q.moving)q.lastMove=now;
+ walkPosition(q,x*speed*dt,y*speed*dt);
+ // Correction is spread across frames and remains collision-aware.
+ const f=1-Math.exp(-dt*12),cx=q.fixX*f,cy=q.fixY*f;walkPosition(q,cx,cy);q.fixX-=cx;q.fixY-=cy;
+ q.history.push({at:now,x:q.x,y:q.y});while(q.history.length>90||q.history[0]?.at<now-1500)q.history.shift()
+}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function show(id,on=true){$(id).hidden=!on}
-function connection(label,online){$('connection').innerHTML='<i></i>'+esc(label);$('connection').classList.toggle('connected',online)}
-function setup(type){mode=type;show('setup');show('localFields',type==='local');show('onlineFields',type==='online');$('setupTag').textContent=type==='local'?'PRACTICE':'MULTIPLAYER';$('setupTitle').textContent=type==='local'?'Enter the sanctuary':'Find your party';$('setupDesc').textContent=type==='local'?'Choose your role and practice against bots.':'Create a private room or join a friend.';$('error').textContent='';try{$('name').value=localStorage.getItem('crucifix-name')||$('name').value;$('server').value=localStorage.getItem('crucifix-server')||''}catch{}}
+function connection(label,online){const k=label+'|'+online;if(k===connectionKey)return;connectionKey=k;$('connection').innerHTML='<i></i>'+esc(label);$('connection').classList.toggle('connected',online)}
+function setup(type){mode=type;show('setup');show('localFields',type==='local');show('onlineFields',type==='online');$('setupTag').textContent=type==='local'?'PRACTICE':'MULTIPLAYER';$('setupTitle').textContent=type==='local'?'Enter the sanctuary':'Find your party';$('setupDesc').textContent=type==='local'?'Choose your role and practice against bots.':'Create a private room or join a friend.';$('error').textContent='';try{$('name').value=localStorage.getItem('crucifix-name')||$('name').value;$('server').value=localStorage.getItem('crucifix-server')||defaultServer()}catch{}}
 function name(){const n=$('name').value.trim().slice(0,18)||'Player';try{localStorage.setItem('crucifix-name',n)}catch{}return n}
-function cleanInput(){keys.clear();attack=dash=interact=false;mouse.active=false}
+function cleanInput(){keys.clear();attack=dash=interact=pendingDash=false;mouse.active=false}
 function gameView(){show('menu',false);show('setup',false);show('lobby',false);show('game');show('leave');show('result',false);cleanInput();eventVersion='';canvas.focus()}
-function localStart(){mode='local';local=G.create();playerId='you';G.addPlayer(local,playerId,name());G.fillBots(local,+$('count').value);let r=$('role').value;G.start(local,r==='killer'?'you':r==='survivor'?local.players[1].id:null);state=G.snapshot(local,playerId);seq=0;gameView();connection('Local practice',false);updateHud()}
-function defaultServer(){return /^https?:/.test(location.protocol)?location.origin:''}
-async function request(path,data,base=server){const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(6000)});let j;try{j=await response.json()}catch{throw Error('Not a Crucifix multiplayer server.')}if(!response.ok||j.error)throw Error(j.error||'Server error');return j}
-async function enterOnline(create){$('error').textContent='Connecting…';$('create').disabled=$('join').disabled=true;try{server=($('server').value.trim()||defaultServer()).replace(/\/+$/,'');if(!/^https?:\/\//i.test(server))throw Error('Enter the HTTP or HTTPS address of your game server.');const j=await request(create?'/api/create':'/api/join',{name:name(),code:$('roomCode').value.trim().toUpperCase()});room=j.code;token=j.token;playerId=j.id;state=j.state;mode='online';seq=0;try{localStorage.setItem('crucifix-server',$('server').value.trim())}catch{}show('setup',false);show('menu',false);show('lobby');show('leave');connection('Room '+room,true);renderLobby();const e=++epoch;clearInterval(pollTimer);pollTimer=setInterval(()=>poll(e),100);poll(e)}catch(e){$('error').textContent=e.message==='Failed to fetch'?'Could not reach the multiplayer server. Check the URL and HTTPS settings.':e.message}finally{$('create').disabled=$('join').disabled=false}}
-function renderLobby(){if(!state)return;$('lobbyCode').textContent=state.code;$('lobbyList').innerHTML=state.players.map(p=>'<div class="lobby-player"><b>'+esc(p.name)+(p.id===playerId?' (you)':'')+'</b><span>'+(p.id===state.host?'HOST':p.bot?'BOT':'READY')+'</span></div>').join('');const host=state.host===playerId;show('fillLabel',host);show('startOnline',host);$('lobbyStatus').textContent=host?'Start with bots or invite up to 10 players.':'Waiting for the host to start…'}
-async function poll(e){if(pollBusy||e!==epoch||mode!=='online')return;pollBusy=true;try{const j=await request('/api/sync',{code:room,token,seq:++seq,input:readInput()});if(e!==epoch)return;const previous=state?.phase;state=j.state;connection('Room '+room,true);if(state.phase==='lobby'){if(previous!=='lobby'){show('result',false);show('game',false);show('lobby')}renderLobby()}else{if(previous==='lobby'||$('game').hidden)gameView();updateHud()}}catch(err){if(e===epoch){connection('Reconnecting…',false);$('lobbyStatus').textContent=err.message;if(err.message==='Room not found'||err.message==='Session expired'){await exit();alert('The multiplayer room has closed.')}}}finally{pollBusy=false}}
-async function onlineAction(path,extra={}){try{const j=await request(path,{code:room,token,...extra});const before=state?.phase;state=j.state;if(state.phase==='playing'&&before!=='playing')gameView();else if(state.phase==='lobby'){show('result',false);show('game',false);show('lobby');renderLobby()}updateHud()}catch(e){$('lobbyStatus').textContent=e.message;if(!$('result').hidden)alert(e.message)}}
-async function exit(){const was=mode;if(was==='online'&&token)request('/api/leave',{code:room,token}).catch(()=>{});epoch++;clearInterval(pollTimer);mode=null;state=null;local=null;token='';room='';cleanInput();for(const id of ['game','lobby','result','setup','leave'])show(id,false);show('menu');connection('Offline',false)}
+function localStart(){resetMotion();mode='local';local=G.create();playerId='you';G.addPlayer(local,playerId,name());G.fillBots(local,+$('count').value);let r=$('role').value;G.start(local,r==='killer'?'you':r==='survivor'?local.players[1].id:null);state=G.snapshot(local,playerId);seq=0;gameView();connection('Local practice',false);updateHud()}
+function defaultServer(){return location.hostname?.endsWith('github.io')?'https://crucifix-server.onrender.com':/^https?:/.test(location.protocol)?location.origin:''}
+async function request(path,data,base=server){const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(data),signal:AbortSignal.timeout(path==='/api/create'||path==='/api/join'?65000:6000)});let j;try{j=await response.json()}catch{throw Error('Not a Crucifix multiplayer server.')}if(!response.ok||j.error)throw Error(j.error||'Server error');return j}
+async function enterOnline(create){$('error').textContent='Connecting…';$('create').disabled=$('join').disabled=true;try{server=($('server').value.trim()||defaultServer()).replace(/\/+$/,'');if(!/^https?:\/\//i.test(server))throw Error('Enter the HTTP or HTTPS address of your game server.');const j=await request(create?'/api/create':'/api/join',{name:name(),code:$('roomCode').value.trim().toUpperCase()});room=j.code;token=j.token;playerId=j.id;resetMotion();state=j.state;mode='online';seq=0;try{localStorage.setItem('crucifix-server',$('server').value.trim())}catch{}show('setup',false);show('menu',false);show('lobby');show('leave');connection('Room '+room,true);renderLobby();const e=++epoch;clearTimeout(pollTimer);poll(e)}catch(e){$('error').textContent=e.message==='Failed to fetch'?'Could not reach the multiplayer server. Check the URL and HTTPS settings.':e.message}finally{$('create').disabled=$('join').disabled=false}}
+function renderLobby(){if(!state)return;const version=state.host+'|'+state.players.map(p=>p.id+':'+p.name+':'+p.bot).join(',');if(version===lastLobby)return;lastLobby=version;$('lobbyCode').textContent=state.code;$('lobbyList').innerHTML=state.players.map(p=>'<div class="lobby-player"><b>'+esc(p.name)+(p.id===playerId?' (you)':'')+'</b><span>'+(p.id===state.host?'HOST':p.bot?'BOT':'READY')+'</span></div>').join('');const host=state.host===playerId;show('fillLabel',host);show('startOnline',host);$('lobbyStatus').textContent=host?'Start with bots or invite up to 10 players.':'Waiting for the host to start…'}
+async function poll(e){
+ if(e!==epoch||mode!=='online')return;
+ if(pollBusy){pollTimer=setTimeout(()=>poll(e),50);return}
+ pollBusy=true;const began=performance.now(),version=actionVersion;
+ try{
+  const j=await request('/api/sync',{code:room,token,seq:++seq,input:readInput()});
+  if(e!==epoch||version!==actionVersion)return;
+  const previous=state?.phase;acceptSnapshot(j.state,performance.now()-began);connection('Room '+room,true);
+  if(state.phase==='lobby'){if(previous!=='lobby'){show('result',false);show('game',false);show('lobby')}renderLobby()}
+  else{if(previous==='lobby'||$('game').hidden)gameView();updateHud()}
+ }catch(err){
+  if(e===epoch){connection('Reconnecting…',false);$('lobbyStatus').textContent=err.message;
+   if(err.message==='Room not found'||err.message==='Session expired'){await exit();alert('The multiplayer room has closed.')}}
+ }finally{
+  pollBusy=false;if(e===epoch&&mode==='online'){const period=state?.phase==='playing'?MATCH_POLL:LOBBY_POLL;pollTimer=setTimeout(()=>poll(e),Math.max(15,period-(performance.now()-began)))}
+ }
+}
+async function onlineAction(path,extra={}){
+ const currentEpoch=epoch;actionVersion++;try{
+  const began=performance.now(),j=await request(path,{code:room,token,...extra});if(currentEpoch!==epoch)return;
+  actionVersion++;const before=state?.phase;acceptSnapshot(j.state,performance.now()-began);
+  if(state.phase==='playing'&&before!=='playing')gameView();else if(state.phase==='lobby'){show('result',false);show('game',false);show('lobby');renderLobby()}updateHud()
+ }catch(e){if(currentEpoch===epoch){$('lobbyStatus').textContent=e.message;if(!$('result').hidden)alert(e.message)}}
+}
+async function exit(){const was=mode;if(was==='online'&&token)request('/api/leave',{code:room,token}).catch(()=>{});epoch++;clearTimeout(pollTimer);resetMotion();mode=null;state=null;local=null;token='';room='';cleanInput();for(const id of ['game','lobby','result','setup','leave'])show(id,false);show('menu');connection('Offline',false)}
 $('play').onclick=()=>setup('local');$('online').onclick=()=>setup('online');$('closeSetup').onclick=()=>{show('setup',false);mode=null};$('localStart').onclick=localStart;$('create').onclick=()=>enterOnline(true);$('join').onclick=()=>enterOnline(false);$('startOnline').onclick=()=>onlineAction('/api/start',{fill:$('fillBots').checked});$('exitLobby').onclick=exit;$('leave').onclick=exit;$('mainMenu').onclick=exit;$('again').onclick=()=>mode==='local'?localStart():state?.host===playerId?onlineAction('/api/reset'):exit();
 const held=k=>keys.has(k);function me(){return state?.players.find(p=>p.id===playerId)}
-function viewer(){const p=me();if(p?.alive)return p;const alive=state?.players.filter(a=>a.alive)||[];return alive[spectate%Math.max(1,alive.length)]||p}
-function readInput(){const x=(held('d')||held('arrowright')?1:0)-(held('a')||held('arrowleft')?1:0),y=(held('s')||held('arrowdown')?1:0)-(held('w')||held('arrowup')?1:0),p=me();let angle=p?.angle||0;if(mouse.active&&p){angle=Math.atan2(mouse.y/cam.z+cam.y-p.y,mouse.x/cam.z+cam.x-p.x)}else if(x||y)angle=Math.atan2(y,x);const i={x,y,angle,sprint:held('shift'),attack:attack||held(' '),dash,interact:interact||held('e')};attack=dash=interact=false;return i}
-window.addEventListener('keydown',e=>{if($('game').hidden||e.target.matches('input,select,textarea'))return;let k=e.key.toLowerCase();if([' ','arrowup','arrowdown','arrowleft','arrowright','tab'].includes(k))e.preventDefault();if(!e.repeat){if(k==='q')dash=true;if(k==='e')interact=true;if(k==='tab'&&!me()?.alive)spectate++}keys.add(k)});
+function viewer(){const p=me();if(p?.alive)return visualPlayer(p);const alive=state?.players.filter(a=>a.alive)||[];const selected=alive[spectate%Math.max(1,alive.length)]||p;return selected?visualPlayer(selected):null}
+function movementInput(){const x=(held('d')||held('arrowright')?1:0)-(held('a')||held('arrowleft')?1:0),y=(held('s')||held('arrowdown')?1:0)-(held('w')||held('arrowup')?1:0),raw=me(),p=raw?visualPlayer(raw):null;let angle=p?.angle||0;if(mouse.active&&p){angle=Math.atan2(mouse.y/cam.z+cam.y-p.y,mouse.x/cam.z+cam.x-p.x)}else if(x||y)angle=Math.atan2(y,x);return {x,y,angle,sprint:held('shift')}}
+function readInput(){const i={...movementInput(),attack:attack||held(' '),dash,interact:interact||held('e')};attack=dash=interact=false;return i}
+window.addEventListener('keydown',e=>{if($('game').hidden||e.target.matches('input,select,textarea'))return;let k=e.key.toLowerCase();if([' ','arrowup','arrowdown','arrowleft','arrowright','tab'].includes(k))e.preventDefault();if(!e.repeat){if(k==='q'){dash=true;pendingDash=true}if(k==='e')interact=true;if(k==='tab'&&!me()?.alive)spectate++}keys.add(k)});
 window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));window.addEventListener('blur',cleanInput);canvas.addEventListener('pointermove',e=>{const r=canvas.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top,active:true}});canvas.addEventListener('pointerdown',e=>{if(e.button===0){const r=canvas.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top,active:true};attack=true;canvas.focus()}});
-function updateHud(){if(!state||state.phase==='lobby')return;const p=me(),r=state.role,remain=Math.ceil(state.remaining);$('timer').textContent=[Math.floor(remain/60),remain%60].map(n=>String(n).padStart(2,'0')).join(':');$('roleTag').textContent=r==='killer'?'KILLER':'SURVIVOR';$('roleTag').classList.toggle('killer',r==='killer');$('revealed').textContent=state.revealed?'KILLER REVEALED':'KILLER HIDDEN';$('revealed').classList.toggle('danger',state.revealed);$('alive').textContent=(state.players.filter(q=>q.alive).length-(state.players.some(q=>q.alive&&q.killer)?1:state.revealed||state.phase==='ended'?0:1))+' survivors left';
-$('keyIcons').innerHTML=Array.from({length:3},(_,i)=>'<b class="'+(i<state.found?'found':'')+'">◆</b>').join('')+'<span>'+state.found+'/3</span>';
+function updateHud(){if(!state||state.phase==='lobby')return;const raw=me(),p=raw?visualPlayer(raw):null,r=state.role,remain=Math.ceil(state.remaining);$('timer').textContent=[Math.floor(remain/60),remain%60].map(n=>String(n).padStart(2,'0')).join(':');$('roleTag').textContent=r==='killer'?'KILLER':'SURVIVOR';$('roleTag').classList.toggle('killer',r==='killer');$('revealed').textContent=state.revealed?'KILLER REVEALED':'KILLER HIDDEN';$('revealed').classList.toggle('danger',state.revealed);$('alive').textContent=(state.players.filter(q=>q.alive).length-(state.players.some(q=>q.alive&&q.killer)?1:state.revealed||state.phase==='ended'?0:1))+' survivors left';
+if(hudKeys!==state.found){hudKeys=state.found;$('keyIcons').innerHTML=Array.from({length:G.PARTS},(_,i)=>'<b class="'+(i<state.found?'found':'')+'">◆</b>').join('')+'<span>'+state.found+'/'+G.PARTS+'</span>';}
 $('objectiveText').textContent=state.crucifix.holder?'Crucifix claimed':state.crucifix.available?'Crucifix unlocked':'Find the key fragments';$('playerStatus').textContent=p?.alive?'ALIVE':'SPECTATING · TAB';$('stamina').style.width=(p?.stamina||0)+'%';show('dashMeter',r==='killer');$('dashText').textContent=!state.revealed?'DASH LOCKED':p?.dashCd>0?'DASH '+p.dashCd.toFixed(1)+'s':'DASH READY';$('dashBar').style.width=state.revealed?100*(1-(p?.dashCd||0)/6)+'%':'0%';$('mission').textContent=r==='killer'?state.revealed?'Eliminate all survivors.':'Blend in. Your first elimination reveals you.':p?.crucifix?'Click or SPACE near the killer to banish them.':'Find the fragments. Stay alive.';
 const ev=state.events.map(e=>e.id).join(',');if(ev!==eventVersion){eventVersion=ev;$('feed').innerHTML=state.events.slice(0,4).map(e=>'<div class="event '+esc(e.type)+'">'+esc(e.text)+'</div>').join('')}
 let prompt='';if(p?.alive&&r==='survivor'){if(state.keys.some(k=>G.dist(p,k)<55&&G.los(p,k)))prompt='E · Collect key fragment';if(state.crucifix.available&&G.dist(p,state.crucifix)<65&&G.los(p,state.crucifix))prompt='E · Take the crucifix';if(p.crucifix&&state.revealed)prompt='CLICK / SPACE · Banish within range'}$('prompt').textContent=prompt;
@@ -36,16 +119,1000 @@ const grad=c.createRadialGradient(320,205,20,320,250,195);grad.addColorStop(0,'#
 drawArt();
 function floor(c,x,y){const t=G.T,seed=(x*83+y*47)%9;c.fillStyle=['#262329','#27242a','#29262b'][seed%3];c.fillRect(x*t,y*t,t,t);c.strokeStyle='#302c31';c.lineWidth=1;c.strokeRect(x*t+.5,y*t+.5,t-1,t-1);if(seed===0){c.strokeStyle='#363035';c.beginPath();c.moveTo(x*t+8,y*t+12);c.lineTo(x*t+24,y*t+19);c.lineTo(x*t+20,y*t+29);c.stroke()}}
 function wall(c,x,y){const t=G.T,X=x*t,Y=y*t;c.fillStyle='#141217';c.fillRect(X,Y,t,t);c.fillStyle='#38313a';c.fillRect(X+2,Y+2,t-4,t-12);c.strokeStyle='#4b3b44';c.strokeRect(X+3,Y+3,t-6,t-14);c.fillStyle='#252129';c.fillRect(X+2,Y+t-10,t-4,9);c.strokeStyle='#2c252e';c.beginPath();c.moveTo(X+3,Y+t/2-5);c.lineTo(X+t-3,Y+t/2-5);c.stroke()}
+let cachedWorld=null,cachedMap=null;
+function prepareMap(){
+ if(cachedWorld)return;
+ cachedWorld=document.createElement('canvas');cachedWorld.width=G.W;cachedWorld.height=G.H;
+ const c=cachedWorld.getContext('2d');for(let y=0;y<G.R;y++)for(let x=0;x<G.C;x++)G.grid[y][x]?wall(c,x,y):floor(c,x,y);
+ c.textAlign='center';c.font='11px Georgia';for(const r of G.rooms){c.fillStyle='#89747865';c.fillText(r.name,(r.x+.5)*G.T,(r.y+.5)*G.T-28)}
+ const a=G.altar;c.fillStyle='#4b353b';c.fillRect(a.x-42,a.y-23,84,46);c.strokeStyle='#8d6555';c.strokeRect(a.x-42,a.y-23,84,46);c.strokeStyle='#a9866066';c.beginPath();c.arc(a.x,a.y,53,0,Math.PI*2);c.stroke();
+ cachedMap=document.createElement('canvas');cachedMap.width=map.width;cachedMap.height=map.height;const m=cachedMap.getContext('2d'),s=map.width/G.C;
+ m.fillStyle='#141215';m.fillRect(0,0,map.width,map.height);
+ for(let y=0;y<G.R;y++)for(let x=0;x<G.C;x++){m.fillStyle=G.grid[y][x]?'#574952':'#29252b';m.fillRect(x*s,y*s,s+.2,s+.2)}
+ m.fillStyle='#bd9368';m.fillRect(a.x/G.T*s-2,a.y/G.T*s-2,4,4);
+}
 function drawPlayer(c,p,view,time){if(!p.alive)return;const killer=state.revealed&&p.killer;const isMe=p.id===playerId;const walk=p.moving?Math.sin(time*12+p.id.length)*4:0;c.save();c.translate(p.x,p.y);if(p.dashTime>0){c.strokeStyle='#e49a8766';c.lineWidth=6;c.beginPath();c.moveTo(0,0);c.lineTo(-Math.cos(p.angle)*40,-Math.sin(p.angle)*40);c.stroke()}c.fillStyle='#0a080c85';c.beginPath();c.ellipse(2,10,20,13,0,0,Math.PI*2);c.fill();if(isMe){c.strokeStyle='#d9b17c';c.lineWidth=1.5;c.beginPath();c.arc(0,0,22,0,Math.PI*2);c.stroke()}c.rotate(p.angle+Math.PI/2);c.fillStyle='#35323b';c.fillRect(-10,6+walk,8,11);c.fillRect(2,6-walk,8,11);c.fillStyle='#8c8586';c.beginPath();c.ellipse(0,-1,13,17,0,0,Math.PI*2);c.fill();c.strokeStyle='#a7a0a0';c.lineWidth=1.2;c.stroke();c.fillStyle='#4e4b54';c.beginPath();c.ellipse(0,-6,9,10,0,0,Math.PI*2);c.fill();c.fillStyle='#d2c8bc';c.fillRect(-5,-12,10,4);
 if(killer){c.strokeStyle='#ba8c70';c.lineWidth=3;c.beginPath();c.moveTo(14,17);c.lineTo(17,-29);c.stroke();c.fillStyle='#ded9df';c.beginPath();c.moveTo(17,-27);c.quadraticCurveTo(0,-40,-14,-24);c.quadraticCurveTo(2,-32,17,-16);c.closePath();c.fill()}
 if(p.crucifix)relic(c,-16,-7,.6);c.restore();
 if(p.attackFx>0&&(killer||p.crucifix)){c.save();c.translate(p.x,p.y);c.strokeStyle=p.crucifix?'#ffe5ab':'#cc9d9a';c.globalAlpha=Math.min(1,p.attackFx*4);c.lineWidth=5;c.beginPath();if(p.crucifix)c.arc(0,0,100*(1-p.attackFx/.5),0,Math.PI*2);else c.arc(0,0,74,p.angle-1.1,p.angle+1.1);c.stroke();c.restore()}c.font='11px Segoe UI';c.textAlign='center';c.fillStyle=killer?'#ffa198':isMe?'#f5d2a2':'#c6c1cb';c.fillText(isMe?'YOU':p.name,p.x,p.y+32)}
-function render(time){if(!state||$('game').hidden)return;const v=viewer();if(!v)return;const rect=canvas.getBoundingClientRect();let w=rect.width,h=rect.height,dpr=Math.min(devicePixelRatio||1,2);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#101014';ctx.fillRect(0,0,w,h);const z=Math.max(.65,Math.min(1.13,w/900));cam={w,h,z,x:Math.max(0,Math.min(G.W-w/z,v.x-w/(2*z))),y:Math.max(0,Math.min(G.H-h/z,v.y-h/(2*z)))};ctx.save();ctx.scale(z,z);ctx.translate(-cam.x,-cam.y);let x0=Math.max(0,Math.floor(cam.x/G.T)),y0=Math.max(0,Math.floor(cam.y/G.T)),x1=Math.min(G.C,Math.ceil((cam.x+w/z)/G.T)),y1=Math.min(G.R,Math.ceil((cam.y+h/z)/G.T));for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)G.grid[y][x]?wall(ctx,x,y):floor(ctx,x,y);
-ctx.textAlign='center';ctx.font='11px Georgia';for(const r of G.rooms){ctx.fillStyle='#89747865';ctx.fillText(r.name,(r.x+.5)*G.T,(r.y+.5)*G.T-28)}const a=G.altar;ctx.fillStyle='#4b353b';ctx.fillRect(a.x-42,a.y-23,84,46);ctx.strokeStyle='#8d6555';ctx.strokeRect(a.x-42,a.y-23,84,46);ctx.strokeStyle='#a9866066';ctx.beginPath();ctx.arc(a.x,a.y,53,0,Math.PI*2);ctx.stroke();if(!state.crucifix.available&&state.found<3){ctx.fillStyle='#8c7068';ctx.fillRect(a.x-6,a.y-4,12,10);ctx.strokeStyle='#b2957b';ctx.beginPath();ctx.arc(a.x,a.y-4,4,Math.PI,0);ctx.stroke()}
+function render(time){if(!state||$('game').hidden)return;const v=viewer();if(!v)return;const rect=canvas.getBoundingClientRect();let w=rect.width,h=rect.height,dpr=Math.min(devicePixelRatio||1,1.5);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#101014';ctx.fillRect(0,0,w,h);const z=Math.max(.65,Math.min(1.13,w/900));cam={w,h,z,x:Math.max(0,Math.min(G.W-w/z,v.x-w/(2*z))),y:Math.max(0,Math.min(G.H-h/z,v.y-h/(2*z)))};ctx.save();ctx.scale(z,z);ctx.translate(-cam.x,-cam.y);prepareMap();const viewW=Math.min(G.W-cam.x,cam.w/cam.z),viewH=Math.min(G.H-cam.y,cam.h/cam.z);ctx.drawImage(cachedWorld,cam.x,cam.y,viewW,viewH,cam.x,cam.y,viewW,viewH);const a=G.altar;if(!state.crucifix.available&&state.found<G.PARTS){ctx.fillStyle='#8c7068';ctx.fillRect(a.x-6,a.y-4,12,10);ctx.strokeStyle='#b2957b';ctx.beginPath();ctx.arc(a.x,a.y-4,4,Math.PI,0);ctx.stroke()}
 for(const k of state.keys){if(G.dist(v,k)>420||!G.los(v,k))continue;ctx.save();ctx.translate(k.x,k.y);ctx.rotate(time*.7);ctx.shadowColor='#e1b076';ctx.shadowBlur=14;ctx.fillStyle='#edbd7c';ctx.beginPath();ctx.moveTo(0,-11);ctx.lineTo(9,0);ctx.lineTo(0,11);ctx.lineTo(-9,0);ctx.closePath();ctx.fill();ctx.restore()}
 if(state.crucifix.available&&G.dist(v,state.crucifix)<475&&G.los(v,state.crucifix))relic(ctx,state.crucifix.x,state.crucifix.y,1.15);
 for(const d of state.dead){if(G.dist(v,d)>415||!G.los(v,d))continue;ctx.strokeStyle='#927a7b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(d.x-7,d.y-7);ctx.lineTo(d.x+7,d.y+7);ctx.moveTo(d.x+7,d.y-7);ctx.lineTo(d.x-7,d.y+7);ctx.stroke()}
-for(const p of state.players)if(p.id===v.id||(G.dist(v,p)<390&&G.los(v,p)))drawPlayer(ctx,p,v,time);
+for(const raw of state.players){const p=visualPlayer(raw,time*1000);if(p.id===v.id||(G.dist(v,p)<390&&G.los(v,p)))drawPlayer(ctx,p,v,time)}
 ctx.restore();const vx=(v.x-cam.x)*z,vy=(v.y-cam.y)*z;let grad=ctx.createRadialGradient(vx,vy,85*z,vx,vy,430*z);grad.addColorStop(0,'#08070a00');grad.addColorStop(.55,'#08070a14');grad.addColorStop(1,'#08070ad8');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);drawMinimap(v)}
-function drawMinimap(v){let w=map.width,h=map.height,s=w/G.C;mc.fillStyle='#141215';mc.fillRect(0,0,w,h);for(let y=0;y<G.R;y++)for(let x=0;x<G.C;x++){mc.fillStyle=G.grid[y][x]?'#574952':'#29252b';mc.fillRect(x*s,y*s,s+.2,s+.2)}mc.fillStyle='#bd9368';mc.fillRect(G.altar.x/G.T*s-2,G.altar.y/G.T*s-2,4,4);mc.fillStyle='#f9dbab';mc.beginPath();mc.arc(v.x/G.T*s,v.y/G.T*s,3,0,Math.PI*2);mc.fill()}
-function frame(now){const dt=Math.min(.05,(now-lastFrame)/1000);lastFrame=now;if(mode==='local'&&local&&state?.phase==='playing'){G.setInput(local.players.find(p=>p.id===playerId),readInput(),++seq);G.tick(local,dt);state=G.snapshot(local,playerId);updateHud()}render(now/1000);requestAnimationFrame(frame)}requestAnimationFrame(frame);
+function drawMinimap(v){prepareMap();const s=map.width/G.C;mc.drawImage(cachedMap,0,0);mc.fillStyle='#f9dbab';mc.beginPath();mc.arc(v.x/G.T*s,v.y/G.T*s,3,0,Math.PI*2);mc.fill()}
+function frame(now){
+ const dt=clamp((now-lastFrame)/1000,0,.05);lastFrame=now;
+ if(mode==='local'&&local&&state?.phase==='playing'){
+  G.setInput(local.players.find(p=>p.id===playerId),readInput(),++seq);G.tick(local,dt);state=G.snapshot(local,playerId);
+  if(now-lastHud>=100||state.phase==='ended'){lastHud=now;updateHud()}
+ }else if(mode==='online'&&state?.phase==='playing')predictFrame(dt,now);
+ // No animation or canvas work while the menu or a background tab is hidden.
+ if(!document.hidden)render(now/1000);requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame);
+
+// CRUCIFIX v0.2.0 — WebSocket client with HTTP fallback
+const originalPoll = poll;
+const originalAction = onlineAction;
+let liveSocket = null;
+let liveEpoch = -1;
+let liveReady = false;
+let liveFallback = false;
+let liveInputTimer = null;
+let liveConnectTimer = null;
+let liveStatusAt = 0;
+
+function stopLive() {
+    clearInterval(liveInputTimer);
+    clearTimeout(liveConnectTimer);
+    if (liveSocket) {
+        const old = liveSocket;
+        liveSocket = null;
+        old.close();
+    }
+    liveReady = false;
+}
+
+function liveApply(next, rtt) {
+    const before = state?.phase;
+    acceptSnapshot(next, rtt || 0);
+    if (state.phase === 'lobby') {
+        if (before !== 'lobby') {
+            show('result', false);
+            show('game', false);
+            show('lobby');
+        }
+        renderLobby();
+    } else {
+        if (before === 'lobby' || $('game').hidden) gameView();
+        const now = performance.now();
+        if (before !== state.phase || now - lastHud >= 100) {
+            lastHud = now;
+            updateHud();
+        }
+    }
+}
+
+// Use the existing HTTP connection if WebSockets are unavailable.
+poll = function(e) {
+    if (e !== epoch || mode !== 'online') return;
+    if (liveEpoch === e) {
+        if (liveFallback) return originalPoll(e);
+        if (liveSocket) return;
+    }
+
+    stopLive();
+    liveEpoch = e;
+    liveFallback = false;
+    liveStatusAt = 0;
+
+    function fallback() {
+        if (e !== epoch || mode !== 'online' || liveFallback) return;
+        liveFallback = true;
+        stopLive();
+        connection('Room ' + room + ' · HTTP', true);
+        originalPoll(e);
+    }
+
+    let socket;
+    try {
+        socket = new WebSocket(
+            server.replace(/^http/i, 'ws').replace(/\/+$/, '') + '/ws'
+        );
+    } catch {
+        fallback();
+        return;
+    }
+    liveSocket = socket;
+    liveConnectTimer = setTimeout(() => {
+        if (!liveReady) fallback();
+    }, 6000);
+
+    socket.onopen = () => {
+        if (e !== epoch || socket !== liveSocket) return;
+        socket.send(JSON.stringify({
+            type: 'hello',
+            code: room,
+            token
+        }));
+    };
+
+    socket.onmessage = event => {
+        if (e !== epoch || socket !== liveSocket || mode !== 'online') return;
+        let msg;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (msg.type === 'error') {
+            $('lobbyStatus').textContent = msg.error;
+            if (msg.error === 'Session expired') fallback();
+            return;
+        }
+        if (msg.type !== 'snapshot' || !msg.state) return;
+
+        liveReady = true;
+        clearTimeout(liveConnectTimer);
+        const now = performance.now();
+        const rtt = Number.isFinite(msg.echo) ? now - msg.echo : 0;
+        liveApply(msg.state, rtt);
+
+        if (now - liveStatusAt > 1000 || liveStatusAt === 0) {
+            liveStatusAt = now;
+            connection('Room ' + room + ' · LIVE · ' + Math.round(ping) + ' ms', true);
+        }
+    };
+
+    socket.onclose = () => {
+        if (socket === liveSocket) fallback();
+    };
+    socket.onerror = () => {
+        if (socket === liveSocket) fallback();
+    };
+
+    let lastInputAt = 0;
+    liveInputTimer = setInterval(() => {
+        if (e !== epoch || mode !== 'online') {
+            if (socket === liveSocket) stopLive();
+            return;
+        }
+        if (!liveReady || socket.readyState !== WebSocket.OPEN) return;
+        if (socket.bufferedAmount > 16384) return;
+        const now = performance.now();
+        if (state?.phase !== 'playing' && now - lastInputAt < 500) return;
+        lastInputAt = now;
+        socket.send(JSON.stringify({
+            type: 'input',
+            seq: ++seq,
+            input: readInput(),
+            stamp: now
+        }));
+    }, 33);
+};
+
+onlineAction = function(path, extra = {}) {
+    if (
+        liveReady &&
+        liveSocket?.readyState === WebSocket.OPEN &&
+        liveEpoch === epoch &&
+        ['/api/start', '/api/reset'].includes(path)
+    ) {
+        liveSocket.send(JSON.stringify({
+            type: 'action',
+            action: path.split('/').pop(),
+            fill: extra.fill === true
+        }));
+        return;
+    }
+    return originalAction(path, extra);
+};
+
+// CRUCIFIX v0.3.0 — opt-in, push-to-talk proximity voice
+const VOICE_RADIUS = 300;
+let voiceOn = false, voiceHeld = false, voiceMic = null;
+let voiceSocket = null, voiceGeneration = 0, voiceBlocked = false;
+let voiceRosterData = new Map(), voicePeers = new Map(), voiceMuted = new Set();
+
+const voicePanel = document.createElement('div');
+voicePanel.hidden = true;
+voicePanel.style.cssText = 'display:flex;align-items:center;gap:8px;position:relative;';
+voicePanel.innerHTML = `
+<button id="voiceToggle" class="quiet" type="button">Enable voice</button>
+<small id="voiceStatus" aria-live="polite"></small>
+<button id="voiceResume" class="quiet" type="button" hidden>Play audio</button>
+<details id="voicePeople" hidden style="position:relative">
+ <summary style="cursor:pointer">Voice players</summary>
+ <div id="voiceList" style="position:absolute;right:0;top:25px;z-index:18;background:#201d21;border:1px solid #554447;border-radius:6px;padding:12px;width:210px;"></div>
+</details>`;
+document.querySelector('.header-right').prepend(voicePanel);
+
+function voiceAvailable() {
+    return mode === 'online' && liveReady && liveSocket?.readyState === WebSocket.OPEN &&
+        state?.phase === 'playing' && me()?.alive === true;
+}
+
+function voiceSend(message) {
+    if (!voiceSocket || voiceSocket.readyState !== WebSocket.OPEN) return;
+    if (voiceSocket.bufferedAmount > 64000) return;
+    voiceSocket.send(JSON.stringify(message));
+}
+
+function voiceTrack() {
+    return voiceMic?.getAudioTracks()[0] || null;
+}
+
+function voiceDistance(id) {
+    const a = me(), b = state?.players.find(p => p.id === id);
+    return a?.alive && b?.alive ? G.dist(a, b) : Infinity;
+}
+
+function voiceDrop(id) {
+    const peer = voicePeers.get(id);
+    if (!peer) return;
+    voicePeers.delete(id);
+    peer.pc.close();
+    peer.audio.pause();
+    peer.audio.srcObject = null;
+    peer.audio.remove();
+}
+
+function voiceUpdateMedia() {
+    const eligible = voiceOn && voiceAvailable() && liveSocket === voiceSocket;
+    const track = voiceTrack();
+    if (track) track.enabled = !!(eligible && voiceHeld && !document.hidden);
+
+    for (const [id, peer] of voicePeers) {
+        const d = eligible ? voiceDistance(id) : Infinity;
+        const inRange = d < VOICE_RADIUS;
+        const audible = inRange && !voiceMuted.has(id);
+        peer.audio.muted = !audible;
+        peer.audio.volume = audible ? Math.max(0, 1 - d / VOICE_RADIUS) : 0;
+
+        // Sender also stops transmitting to each out-of-range peer.
+        const outgoing = eligible && inRange && track?.enabled ? track : null;
+        if (peer.sender && peer.assigned !== outgoing) {
+            peer.assigned = outgoing;
+            peer.sender.replaceTrack(outgoing).catch(() => {
+                if (peer.assigned === outgoing) peer.assigned = undefined;
+            });
+        }
+    }
+}
+
+function voiceStatusText() {
+    const status = voiceOn
+        ? voiceHeld && voiceTrack() ? 'TRANSMITTING'
+        : voiceTrack() ? 'Hold V to talk' : 'Listen only'
+        : '';
+    if ($('voiceStatus').textContent !== status) $('voiceStatus').textContent = status;
+    $('voiceStatus').style.color = voiceHeld && voiceTrack() ? '#96c59b' : '#9c989c';
+    const toggleLabel = voiceOn ? 'Disable voice' : 'Enable voice';
+    if ($('voiceToggle').textContent !== toggleLabel) $('voiceToggle').textContent = toggleLabel;
+    $('voicePeople').hidden = !voiceOn;
+    $('voiceResume').hidden = !voiceBlocked || !voiceOn;
+}
+
+function voiceList() {
+    const list = $('voiceList');
+    list.replaceChildren();
+    if (!voiceRosterData.size) {
+        list.textContent = 'No nearby voice-enabled players.';
+        return;
+    }
+    for (const data of voiceRosterData.values()) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;margin:6px 0;';
+        const label = document.createElement('span');
+        const peer = voicePeers.get(data.id);
+        const connection = peer?.pc.connectionState || 'new';
+        label.textContent = data.name + (connection === 'connected' ? '' : connection === 'failed' ? ' · unavailable' : ' · connecting');
+        label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'quiet';
+        button.style.padding = '4px 8px';
+        button.textContent = voiceMuted.has(data.id) ? 'Unmute' : 'Mute';
+        button.onclick = () => {
+            if (voiceMuted.has(data.id)) voiceMuted.delete(data.id);
+            else voiceMuted.add(data.id);
+            voiceUpdateMedia();
+            voiceList();
+        };
+        row.append(label, button);
+        list.append(row);
+    }
+}
+
+function voicePeer(data) {
+    const old = voicePeers.get(data.id);
+    if (old?.link === data.link) return old;
+    if (old) voiceDrop(data.id);
+
+    const pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    });
+    const audio = document.createElement('audio');
+    audio.autoplay = true;
+    audio.playsInline = true;
+    audio.muted = true;
+    audio.volume = 0;
+    audio.hidden = true;
+    document.body.append(audio);
+
+    const peer = {
+        pc, audio, link: data.link, id: data.id, sender: null,
+        assigned: undefined, candidates: [], chain: Promise.resolve()
+    };
+    voicePeers.set(data.id, peer);
+
+    pc.onicecandidate = event => {
+        if (event.candidate && voicePeers.get(data.id) === peer) {
+            voiceSend({
+                type: 'voice:signal', to: data.id,
+                link: data.link, candidate: event.candidate.toJSON()
+            });
+        }
+    };
+    pc.onconnectionstatechange = () => { if (voicePeers.get(data.id) === peer) voiceList(); };
+    pc.ontrack = event => {
+        if (voicePeers.get(data.id) !== peer) return;
+        audio.srcObject = event.streams[0] || new MediaStream([event.track]);
+        voiceUpdateMedia();
+        audio.play().catch(() => {
+            voiceBlocked = true;
+            voiceStatusText();
+        });
+    };
+    return peer;
+}
+
+async function voiceOffer(data) {
+    const peer = voicePeer(data);
+    try {
+        peer.sender = peer.pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
+        await peer.pc.setLocalDescription(await peer.pc.createOffer());
+        if (voicePeers.get(data.id) !== peer) return;
+        voiceSend({
+            type: 'voice:signal', to: data.id,
+            link: data.link, description: peer.pc.localDescription.toJSON()
+        });
+        voiceUpdateMedia();
+    } catch (e) {
+        console.warn('Voice offer failed:', e.message);
+    }
+}
+
+function voiceAcceptRoster(peers) {
+    const next = new Map(peers.map(p => [p.id, p]));
+    const before = [...voiceRosterData.values()].map(p => p.link).sort().join('|');
+    const after = peers.map(p => p.link).sort().join('|');
+    voiceRosterData = next;
+
+    for (const [id, peer] of voicePeers) {
+        if (next.get(id)?.link !== peer.link) voiceDrop(id);
+    }
+    for (const data of peers) {
+        // Only one peer initiates; avoids simultaneous offers.
+        if (!voicePeers.has(data.id) && playerId < data.id) {
+            voiceOffer(data);
+        }
+    }
+    if (before !== after) voiceList();
+    voiceUpdateMedia();
+}
+
+function voiceSignal(msg) {
+    const data = voiceRosterData.get(msg.from);
+    if (!data || data.link !== msg.link) return;
+    const peer = voicePeer(data);
+
+    peer.chain = peer.chain.then(async () => {
+        if (voicePeers.get(data.id) !== peer) return;
+        if (msg.description) {
+            await peer.pc.setRemoteDescription(msg.description);
+            for (const candidate of peer.candidates) {
+                try { await peer.pc.addIceCandidate(candidate); } catch {}
+            }
+            peer.candidates = [];
+
+            if (msg.description.type === 'offer') {
+                const transceiver = peer.pc.getTransceivers().find(t =>
+                    t.receiver.track.kind === 'audio'
+                );
+                if (!transceiver) return;
+                transceiver.direction = 'sendrecv';
+                peer.sender = transceiver.sender;
+                await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+                if (voicePeers.get(data.id) !== peer) return;
+                voiceSend({
+                    type: 'voice:signal', to: data.id, link: data.link,
+                    description: peer.pc.localDescription.toJSON()
+                });
+            }
+            voiceUpdateMedia();
+
+        } else if (msg.candidate) {
+            if (peer.pc.remoteDescription) {
+                await peer.pc.addIceCandidate(msg.candidate);
+            } else if (peer.candidates.length < 50) {
+                peer.candidates.push(msg.candidate);
+            }
+        }
+    }).catch(e => console.warn('Voice connection:', e.message));
+}
+
+function voiceMessage(event) {
+    if (!voiceOn || !voiceAvailable() || event.target !== voiceSocket) return;
+    let msg;
+    try { msg = JSON.parse(event.data); } catch { return; }
+    if (msg.type === 'voice:peers' && Array.isArray(msg.peers)) {
+        voiceAcceptRoster(msg.peers);
+    } else if (msg.type === 'voice:signal') {
+        voiceSignal(msg);
+    } else if (msg.type === 'voice:error') {
+        voiceDisable();
+    }
+}
+
+function voiceDisable() {
+    voiceGeneration++;
+    voiceHeld = false;
+    voiceOn = false;
+    voiceBlocked = false;
+    if (voiceMic) {
+        for (const track of voiceMic.getTracks()) track.stop();
+        voiceMic = null;
+    }
+    voiceSend({ type: 'voice:enable', enabled: false });
+    voiceSocket?.removeEventListener('message', voiceMessage);
+    voiceSocket = null;
+    for (const id of [...voicePeers.keys()]) voiceDrop(id);
+    voiceRosterData.clear();
+    voiceMuted.clear();
+    voiceList();
+    voiceStatusText();
+}
+
+async function voiceEnable() {
+    if (!voiceAvailable()) return;
+    if (voiceOn) { voiceDisable(); return; }
+    if (!window.RTCPeerConnection || !navigator.mediaDevices) {
+        alert('Voice chat requires a supported HTTPS browser.');
+        return;
+    }
+    const generation = ++voiceGeneration;
+    voiceOn = true;
+    voiceSocket = liveSocket;
+    voiceSocket.addEventListener('message', voiceMessage);
+    voiceSend({ type: 'voice:enable', enabled: true });
+    voiceStatusText();
+    voiceList();
+
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+        if (generation !== voiceGeneration || !voiceAvailable() || !voiceOn) {
+            stream.getTracks().forEach(t => t.stop());
+            return;
+        }
+        voiceMic = stream;
+        voiceMic.getAudioTracks().forEach(t => { t.enabled = false; });
+    } catch {
+        // The player can still listen if microphone permission is declined.
+    }
+    voiceUpdateMedia();
+    voiceStatusText();
+}
+
+$('voiceToggle').onclick = voiceEnable;
+$('voiceResume').onclick = async () => {
+    voiceBlocked = false;
+    for (const peer of voicePeers.values()) {
+        try { await peer.audio.play(); } catch { voiceBlocked = true; }
+    }
+    voiceStatusText();
+};
+
+window.addEventListener('keydown', e => {
+    if (e.key.toLowerCase() !== 'v' || !voiceOn || !voiceAvailable() ||
+        e.target.matches('input,textarea,select')) return;
+    e.preventDefault();
+    voiceHeld = true;
+    voiceUpdateMedia();
+    voiceStatusText();
+});
+function voiceRelease() {
+    voiceHeld = false;
+    voiceUpdateMedia();
+    voiceStatusText();
+}
+window.addEventListener('keyup', e => {
+    if (e.key.toLowerCase() === 'v') voiceRelease();
+});
+window.addEventListener('blur', voiceRelease);
+document.addEventListener('visibilitychange', voiceRelease);
+window.addEventListener('pagehide', voiceDisable);
+
+setInterval(() => {
+    const available = voiceAvailable();
+    voicePanel.hidden = !available;
+    if (voiceOn && (!available || liveSocket !== voiceSocket)) {
+        voiceDisable();
+    }
+    if (voiceOn) {
+        voiceUpdateMedia();
+        voiceStatusText();
+    }
+}, 50);
+
+// CRUCIFIX v0.4.0 — public room browser
+$('create').insertAdjacentHTML('beforebegin', `
+    <label>Room visibility
+        <select id="roomVisibility">
+            <option value="private">Private — join with a code</option>
+            <option value="public">Public — anyone can join</option>
+        </select>
+    </label>
+`);
+
+$('onlineFields').insertAdjacentHTML('beforeend', `
+    <div style="border-top:1px solid #504449;margin-top:22px;padding-top:16px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+            <b>Public games</b>
+            <button id="refreshRooms" class="quiet">Refresh</button>
+        </div>
+        <p id="publicStatus" class="hint" role="status">Loading rooms…</p>
+        <div id="publicRooms" style="max-height:210px;overflow:auto"></div>
+        <p class="hint">Only waiting rooms with open seats are listed.</p>
+    </div>
+`);
+
+$('lobbyList').insertAdjacentHTML('beforebegin', `
+    <div id="lobbyVisibilityLabel" class="eyebrow"></div>
+    <label id="lobbyVisibilityField" hidden>Room visibility
+        <select id="lobbyVisibility">
+            <option value="private">Private — code only</option>
+            <option value="public">Public — listed for everyone</option>
+        </select>
+    </label>
+    <p id="publicVoiceNotice" class="hint" hidden>
+        Public room: voice chat is optional and connects directly to other
+        players. Enable it only with people you trust.
+    </p>
+`);
+
+const roomsOldRequest = request;
+let joiningPublic = false;
+
+request = function(path, data, base = server) {
+    if (path === '/api/create') {
+        data = { ...data, visibility: $('roomVisibility').value };
+    }
+    if (path === '/api/join' && joiningPublic) {
+        data = { ...data, publicOnly: true };
+    }
+    return roomsOldRequest(path, data, base);
+};
+
+function roomsMenuOpen() {
+    return !$('setup').hidden && !$('onlineFields').hidden;
+}
+function roomsServer() {
+    return ($('server').value.trim() || defaultServer()).replace(/\/+$/, '');
+}
+
+let roomsLoading = false;
+
+async function refreshPublicRooms() {
+    if (!roomsMenuOpen() || roomsLoading || $('join').disabled) return;
+
+    const base = roomsServer();
+    roomsLoading = true;
+    $('refreshRooms').disabled = true;
+    try {
+        const response = await fetch(base + '/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: '{}',
+            signal: AbortSignal.timeout(65000)
+        });
+        const result = await response.json();
+
+        if (!roomsMenuOpen() || base !== roomsServer()) return;
+        if (!response.ok || !Array.isArray(result.rooms))
+            throw Error('Could not load rooms.');
+
+        $('publicRooms').replaceChildren();
+        $('publicStatus').textContent = result.rooms.length
+            ? result.rooms.length + ' available room(s)'
+            : 'No public rooms yet. Create one!';
+
+        for (const r of result.rooms) {
+            const row = document.createElement('div');
+            row.className = 'lobby-player';
+            row.style.alignItems = 'center';
+            row.style.gap = '12px';
+
+            const label = document.createElement('div');
+            label.style.overflowWrap = 'anywhere';
+            const title = document.createElement('b');
+            title.textContent = r.host + "'s room";
+            const seats = document.createElement('div');
+            seats.style.color = 'var(--muted)';
+            seats.style.fontSize = '12px';
+            seats.textContent = r.players + ' / ' + r.max + ' players';
+            label.append(title, seats);
+
+            const button = document.createElement('button');
+            button.className = 'secondary';
+            button.style.padding = '8px 14px';
+            button.textContent = 'Join';
+            button.onclick = async () => {
+                if ($('join').disabled || base !== roomsServer()) return;
+                $('roomCode').value = r.code;
+                joiningPublic = true;
+                try { await enterOnline(false); }
+                finally { joiningPublic = false; }
+                if (roomsMenuOpen()) refreshPublicRooms();
+            };
+
+            row.append(label, button);
+            $('publicRooms').append(row);
+        }
+    } catch {
+        if (roomsMenuOpen() && base === roomsServer()) {
+            $('publicRooms').replaceChildren();
+            $('publicStatus').textContent =
+                'Room list unavailable. Check the server and try again.';
+        }
+    } finally {
+        roomsLoading = false;
+        $('refreshRooms').disabled = false;
+    }
+}
+
+$('refreshRooms').onclick = refreshPublicRooms;
+$('server').addEventListener('change', () => {
+    $('publicRooms').replaceChildren();
+    $('publicStatus').textContent = 'Loading rooms…';
+    refreshPublicRooms();
+});
+
+const roomsOldSetup = setup;
+setup = function(type) {
+    roomsOldSetup(type);
+    if (type === 'online') {
+        $('setupDesc').textContent = 'Create a room, join by code, or browse public games.';
+        $('publicRooms').replaceChildren();
+        $('publicStatus').textContent = 'Loading rooms…';
+        refreshPublicRooms();
+    }
+};
+setInterval(refreshPublicRooms, 5000);
+
+const roomsOldRenderLobby = renderLobby;
+let changingVisibility = false;
+
+renderLobby = function() {
+    roomsOldRenderLobby();
+    if (!state || state.phase !== 'lobby') return;
+    const visibility = state.visibility || 'private';
+
+    $('lobbyVisibilityLabel').textContent =
+        visibility === 'public' ? 'PUBLIC ROOM' : 'PRIVATE ROOM';
+    $('publicVoiceNotice').hidden = visibility !== 'public';
+    $('lobbyVisibilityField').hidden =
+        state.host !== playerId || !state.visibility;
+    if (!changingVisibility) $('lobbyVisibility').value = visibility;
+};
+
+$('lobbyVisibility').onchange = async () => {
+    if (changingVisibility || state?.phase !== 'lobby' ||
+        state.host !== playerId) return;
+
+    const currentEpoch = epoch;
+    changingVisibility = true;
+    $('lobbyVisibility').disabled = true;
+    try {
+        await request('/api/visibility', {
+            code: room,
+            token,
+            visibility: $('lobbyVisibility').value
+        });
+    } catch (e) {
+        if (epoch === currentEpoch) $('lobbyStatus').textContent = e.message;
+    } finally {
+        changingVisibility = false;
+        $('lobbyVisibility').disabled = false;
+        if (epoch === currentEpoch) renderLobby();
+    }
+};
+
+// CRUCIFIX v0.5.0 — account and cosmetic shop UI
+const accountBase = ['localhost','127.0.0.1'].includes(location.hostname)
+    ? location.origin : 'https://crucifix-server.onrender.com';
+
+document.querySelector('.actions').insertAdjacentHTML('beforeend', `
+    <button id="accountOpen" class="secondary">Account</button>
+    <button id="shopOpen" class="secondary">Shop <span id="rubyBalance">◆</span></button>
+`);
+$('app').insertAdjacentHTML('beforeend', `
+    <section id="accountOverlay" class="overlay" hidden>
+      <div class="dialog" style="width:min(560px,100%)">
+        <button id="accountClose" class="close" aria-label="Close">×</button>
+        <div class="eyebrow">YOUR ACCOUNT</div>
+        <h2 id="accountTitle">Sign in</h2>
+        <p id="accountStatus" role="status" class="hint"></p>
+        <div id="accountLogin">
+          <label>Username<input id="accountUser" maxlength="18" autocomplete="username"></label>
+          <label>Password<input id="accountPassword" type="password" maxlength="128" autocomplete="current-password"></label>
+          <button id="accountSignIn" class="primary full">Sign in</button>
+          <button id="accountRegister" class="secondary full">Create account</button>
+          <p class="hint">Use a unique password with at least 12 characters.
+          New accounts get 100 rubies. No email or password recovery yet.</p>
+        </div>
+        <div id="accountHome" hidden>
+          <div id="accountBalance" style="color:#e78c98;font-size:23px;margin:12px 0"></div>
+          <p class="hint">Earn 10 rubies for finishing an eligible online match,
+          or 20 for winning. At least two signed-in players and 60 seconds
+          of play are required. Practice does not award rubies.</p>
+          <div id="accountItems"></div>
+          <button id="accountLogout" class="quiet full">Sign out</button>
+        </div>
+      </div>
+    </section>
+`);
+$('resultReason').insertAdjacentHTML('afterend',
+    '<p id="rubyReward" style="color:#e78c98" hidden></p>');
+
+let accountAuth = '', accountData = null, accountCatalog = {}, accountBusy = false;
+try { accountAuth = sessionStorage.getItem('crucifix-auth') || ''; } catch {}
+
+function accountClear() {
+    accountAuth = '';
+    accountData = null;
+    accountCatalog = {};
+    try { sessionStorage.removeItem('crucifix-auth'); } catch {}
+}
+
+async function accountCall(action, data = {}) {
+    const response = await fetch(accountBase + '/api/account/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ ...data, auth: accountAuth }),
+        signal: AbortSignal.timeout(65000), redirect: 'error'
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) {
+        if (response.status === 401 && !['login','register'].includes(action)) accountClear();
+        throw Error(result.error || 'Account server unavailable.');
+    }
+    return result;
+}
+
+function accountRender() {
+    $('accountOpen').textContent = accountData?.username || 'Account';
+    $('rubyBalance').textContent = accountData ? '◆ ' + accountData.rubies : '◆';
+    $('accountTitle').textContent = accountData ? 'Cosmetic shop' : 'Sign in';
+    $('accountLogin').hidden = !!accountData;
+    $('accountHome').hidden = !accountData;
+    for (const id of ['accountSignIn','accountRegister','accountLogout'])
+        $(id).disabled = accountBusy;
+    if (!accountData) return;
+
+    $('accountBalance').textContent = '◆ ' + accountData.rubies + ' rubies';
+    const list = $('accountItems');
+    list.replaceChildren();
+
+    for (const kind of ['avatar','scythe']) {
+        const heading = document.createElement('h3');
+        heading.textContent = kind === 'avatar' ? 'Avatar items' : 'Scythes';
+        list.append(heading);
+
+        const items = [['default', {
+            name: kind === 'avatar' ? 'Classic Hood' : 'Classic Scythe',
+            kind, cost: 0, color: '#b8afb1'
+        }], ...Object.entries(accountCatalog).filter(([,v]) => v.kind === kind)];
+
+        for (const [id, item] of items) {
+            const owned = id === 'default' || accountData.owned.includes(id);
+            const equipped = accountData[kind] === id;
+            const row = document.createElement('div');
+            row.className = 'lobby-player';
+            row.style.cssText = 'align-items:center;gap:12px';
+
+            const preview = document.createElement('div');
+            preview.style.cssText = 'width:38px;height:38px;flex-shrink:0;border:1px solid currentColor;border-radius:6px;display:grid;place-items:center;background:#141316;font-size:24px';
+            preview.style.color = item.color;
+            preview.textContent = kind === 'avatar' ? '◉' : '☾';
+
+            const description = document.createElement('div');
+            description.style.flex = '1';
+            const title = document.createElement('b');
+            title.textContent = item.name;
+            const price = document.createElement('div');
+            price.style.cssText = 'font-size:12px;color:#c499a0;margin-top:3px';
+            price.textContent = owned ? (equipped ? 'Equipped' : 'Owned') : '◆ ' + item.cost;
+            description.append(title, price);
+
+            const button = document.createElement('button');
+            button.className = owned ? 'secondary' : 'primary';
+            button.style.padding = '8px 12px';
+            button.textContent = equipped ? 'Equipped' : owned ? 'Equip' : 'Buy';
+            button.disabled = accountBusy || equipped || (!owned && accountData.rubies < item.cost);
+            button.onclick = () => accountAction(owned ? 'equip' : 'buy', { item: id, kind });
+
+            row.append(preview, description, button);
+            list.append(row);
+        }
+    }
+}
+
+async function accountAction(action, data = {}) {
+    if (accountBusy) return;
+    accountBusy = true;
+    $('accountStatus').textContent = 'Connecting…';
+    accountRender();
+    try {
+        const result = await accountCall(action, data);
+        if (result.auth) {
+            accountAuth = result.auth;
+            try { sessionStorage.setItem('crucifix-auth', accountAuth); } catch {}
+        }
+        if (action === 'logout') accountClear();
+        else {
+            accountData = result.profile;
+            accountCatalog = result.items;
+            if (accountData) $('name').value = accountData.username;
+        }
+        $('accountStatus').textContent = action === 'buy' ? 'Item purchased.'
+            : action === 'equip' ? 'Item equipped.' : '';
+    } catch (e) {
+        if (action === 'logout') accountClear();
+        $('accountStatus').textContent = e.message;
+    } finally {
+        accountBusy = false;
+        $('accountPassword').value = '';
+        accountRender();
+    }
+}
+
+function openAccount() {
+    show('accountOverlay');
+    $('accountStatus').textContent = '';
+    accountRender();
+    if (accountAuth) accountAction('me');
+}
+$('accountOpen').onclick = $('shopOpen').onclick = openAccount;
+$('accountClose').onclick = () => show('accountOverlay', false);
+$('accountSignIn').onclick = () => accountAction('login', {
+    username: $('accountUser').value, password: $('accountPassword').value
+});
+$('accountRegister').onclick = () => accountAction('register', {
+    username: $('accountUser').value, password: $('accountPassword').value
+});
+$('accountLogout').onclick = () => accountAction('logout');
+$('accountPassword').addEventListener('keydown', e => {
+    if (e.key === 'Enter') $('accountSignIn').click();
+});
+
+// Never forward account credentials to a custom multiplayer server.
+const accountOldRequest = request;
+request = function(path, data, base = server) {
+    if (accountAuth && base === accountBase && ['/api/create','/api/join'].includes(path))
+        data = { ...data, accountAuth };
+    return accountOldRequest(path, data, base);
+};
+
+const accountOldSetup = setup;
+setup = function(type) {
+    accountOldSetup(type);
+    if (accountData) $('name').value = accountData.username;
+};
+
+// Original cosmetic overlays, no changes to hitboxes or roles.
+const cosmeticColors = {
+    crimson:'#b95260', frost:'#83c9e7', royal:'#a68ade',
+    ember:'#ff9261', spectral:'#7de9bf', obsidian:'#b08cf1'
+};
+const accountOldDrawPlayer = drawPlayer;
+drawPlayer = function(c, p, view, time) {
+    accountOldDrawPlayer(c, p, view, time);
+    if (!p.alive) return;
+    const localCosmetics = mode === 'local' && p.id === playerId ? accountData : null;
+    const avatar = localCosmetics?.avatar || p.avatar;
+    const scythe = localCosmetics?.scythe || p.scythe;
+    if (!Object.hasOwn(cosmeticColors, avatar) &&
+        !(state.revealed && p.killer && Object.hasOwn(cosmeticColors, scythe))) return;
+
+    c.save();
+    c.translate(p.x, p.y);
+    c.rotate(p.angle + Math.PI / 2);
+    if (Object.hasOwn(cosmeticColors, avatar)) {
+        c.fillStyle = cosmeticColors[avatar];
+        c.beginPath();
+        c.ellipse(0, -6, 9, 10, 0, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#d2c8bc';
+        c.fillRect(-5, -12, 10, 4);
+    }
+    if (state.revealed && p.killer && Object.hasOwn(cosmeticColors, scythe)) {
+        c.fillStyle = c.shadowColor = cosmeticColors[scythe];
+        c.shadowBlur = 12;
+        c.beginPath();
+        c.moveTo(17,-27);
+        c.quadraticCurveTo(0,-40,-14,-24);
+        c.quadraticCurveTo(2,-32,17,-16);
+        c.closePath();
+        c.fill();
+    }
+    c.restore();
+};
+
+const accountOldHud = updateHud;
+updateHud = function() {
+    accountOldHud();
+    const reward = state?.phase === 'ended' ? state.rubyReward : null;
+    $('rubyReward').hidden = !reward;
+    if (reward) {
+        $('rubyReward').textContent = reward.status === 'paid' ? '+' + reward.amount + ' rubies'
+            : reward.status === 'failed' ? 'Reward could not be saved.' : 'Saving ruby reward…';
+        if (reward.status === 'paid' && accountData && mode === 'online' && server === accountBase) {
+            accountData.rubies = reward.balance;
+            $('rubyBalance').textContent = '◆ ' + accountData.rubies;
+        }
+    }
+};
+accountRender();
+if (accountAuth) accountAction('me');
+
+// CRUCIFIX v0.5.1 — lock signed-in display names
+function lockAccountName() {
+    const input = $('name');
+    const username = accountData?.username;
+    input.readOnly = !!username;
+    input.title = username ? 'Your account username cannot be changed here.' : '';
+    if (username) input.value = username;
+}
+
+const nameLockOldSetup = setup;
+setup = function(type) {
+    nameLockOldSetup(type);
+    lockAccountName();
+};
+
+const nameLockOldRender = accountRender;
+accountRender = function() {
+    nameLockOldRender();
+    lockAccountName();
+};
+
+const nameLockOldName = name;
+name = function() {
+    if (accountData?.username) {
+        lockAccountName();
+        return accountData.username;
+    }
+    return nameLockOldName();
+};
+
+lockAccountName();
+
+// CRUCIFIX v0.6.0 — expanded map HUD
+map.height = Math.round(map.width * G.R / G.C);
+$('keyIcons').style.cssText =
+    'display:grid;grid-template-columns:repeat(5,23px);gap:4px;align-items:center;font-size:17px';
+const mapHudOld = updateHud;
+updateHud = function() {
+    mapHudOld();
+    const count = $('keyIcons').querySelector('span');
+    if (count) {
+        count.style.gridColumn = '1 / -1';
+        count.style.marginLeft = '0';
+    }
+};
+const mapRules = document.querySelectorAll('.rules article p');
+if (mapRules[2])
+    mapRules[2].textContent =
+        'Recover ten key fragments, unlock the crucifix in the sanctuary, and banish the killer.';

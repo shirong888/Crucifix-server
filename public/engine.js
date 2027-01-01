@@ -1,16 +1,91 @@
 (function(root,factory){const v=factory();if(typeof module!=='undefined'&&module.exports)module.exports=v;else root.Game=v;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const T=64,C=30,R=20,W=T*C,H=T*R,DURATION=720,PARTS=3,MAX=10;
+// CRUCIFIX v0.6.0 — extended abbey: 1,800 tiles (three times the old map).
+const T=64,C=50,R=36,W=T*C,H=T*R,DURATION=720,PARTS=10,MAX=10;
 const grid=Array.from({length:R},(_,y)=>Array.from({length:C},(_,x)=>+(x===0||y===0||x===C-1||y===R-1)));
 function wallX(x,a,b,gaps=[]){for(let y=a;y<=b;y++)if(!gaps.includes(y))grid[y][x]=1}
 function wallY(y,a,b,gaps=[]){for(let x=a;x<=b;x++)if(!gaps.includes(x))grid[y][x]=1}
-wallX(8,1,18,[4,5,11,12,16,17]);wallX(21,1,18,[3,4,9,10,15,16]);
-wallY(7,1,7,[3,4]);wallY(13,1,7,[5,6]);wallY(6,9,20,[13,14,18,19]);wallY(14,9,20,[11,12,17,18]);wallY(7,22,28,[24,25]);wallY(13,22,28,[26,27]);
-wallX(14,1,5,[3,4]);wallX(15,15,18,[16,17]);
-for(const [x,y] of [[11,10],[18,10],[11,11],[18,11],[3,9],[26,10],[4,16],[25,3]])grid[y][x]=1;
-const rooms=[{x:4,y:3,name:'VESTRY'},{x:4,y:10,name:'SCRIPTORIUM'},{x:4,y:17,name:'OSSUARY'},{x:11,y:3,name:'RELIQUARY'},{x:18,y:3,name:'BELL TOWER'},{x:15,y:9,name:'NAVE'},{x:15,y:12,name:'SANCTUARY'},{x:11,y:17,name:'CRYPT'},{x:18,y:17,name:'CLOISTER'},{x:25,y:5,name:'CHAPEL'},{x:25,y:11,name:'REFECTORY'},{x:25,y:17,name:'CATACOMBS'}];
-const spots=[[3,3],[6,5],[2,11],[6,17],[11,2],[13,5],[18,2],[19,5],[10,9],[19,12],[12,17],[18,18],[24,3],[27,5],[23,11],[27,16],[24,18]].map(([x,y])=>({x:(x+.5)*T,y:(y+.5)*T}));
-const altar={x:15.5*T,y:11.5*T};
+
+// Four cross-wings, broad doorways and a double-height central nave.
+wallX(10,1,34,[3,4,12,13,20,21,30,31]);
+wallX(20,1,34,[5,6,10,11,23,24,28,29]);
+wallX(30,1,34,[2,3,14,15,19,20,31,32]);
+wallX(40,1,34,[5,6,11,12,22,23,28,29]);
+wallY(8,1,48,[3,4,14,15,24,25,35,36,43,44]);
+wallY(17,1,48,[6,7,12,13,21,22,23,24,25,26,27,28,29,33,34,46,47]);
+wallY(26,1,48,[4,5,16,17,23,24,34,35,43,44]);
+
+// Broken cloister walls, small chambers and columns provide cover.
+wallX(5,1,5,[3,4]);          wallY(12,1,6,[3,4]);
+wallX(15,9,15,[11,12]);      wallY(4,12,18,[15,16]);
+wallY(4,22,28,[24,25]);      wallX(35,1,6,[3,4]);
+wallY(12,32,38,[34,35]);     wallX(45,9,15,[12,13]);
+wallX(5,19,24,[21,22]);      wallY(22,12,18,[15,16]);
+wallX(35,19,24,[21,22]);     wallY(21,42,48,[44,45]);
+wallY(30,2,8,[4,5]);         wallX(15,28,33,[30,31]);
+wallY(32,22,28,[24,25]);     wallX(35,28,33,[30,31]);
+wallY(30,42,48,[44,45]);
+for(const [x,y] of [
+    [23,11],[27,11],[23,14],[27,14],
+    [23,20],[27,20],[23,23],[27,23],
+    [3,15],[7,15],[13,19],[18,24],
+    [32,16],[38,16],[42,4],[47,5],
+    [3,28],[7,33],[12,32],[18,28],
+    [32,28],[38,33],[42,33],[47,28]
+])grid[y][x]=1;
+
+const rooms=[
+    {x:5,y:4,name:'VESTRY'},
+    {x:15,y:4,name:'SCRIPTORIUM'},
+    {x:25,y:4,name:'BELL TOWER'},
+    {x:35,y:4,name:'OBSERVATORY'},
+    {x:44,y:4,name:'GATEHOUSE'},
+    {x:5,y:12,name:'OSSUARY'},
+    {x:15,y:12,name:'ARCHIVE'},
+    {x:25,y:12,name:'NAVE'},
+    {x:35,y:12,name:'SACRISTY'},
+    {x:44,y:12,name:'REFECTORY'},
+    {x:5,y:21,name:'CATACOMBS'},
+    {x:15,y:21,name:'RELIQUARY'},
+    {x:25,y:21,name:'SANCTUARY'},
+    {x:35,y:21,name:'CHAPEL'},
+    {x:44,y:21,name:'INFIRMARY'},
+    {x:5,y:30,name:'CRYPT'},
+    {x:15,y:30,name:'CANDLE WORKS'},
+    {x:25,y:30,name:'CLOISTER'},
+    {x:35,y:30,name:'CELLAR'},
+    {x:44,y:30,name:'GARDEN'}
+];
+
+const altar={x:25.5*T,y:17.5*T};
+const point=(x,y)=>({x:(x+.5)*T,y:(y+.5)*T});
+const keyZones=rooms.map(r=>({
+    x:r.x,y:r.y,
+    sites:[[-2,-2],[2,-2],[-2,2],[2,2],[-3,0],[3,0],[0,-3],[0,3]]
+        .map(([dx,dy])=>[r.x+dx,r.y+dy])
+        .filter(([x,y])=>grid[y]?.[x]===0)
+        .map(([x,y])=>point(x,y))
+        .filter(p=>Math.hypot(p.x-altar.x,p.y-altar.y)>200)
+})).filter(z=>z.sites.length);
+const spots=keyZones.flatMap(z=>z.sites);
+
+// At least two fragments per outer quadrant when possible,
+// with the other fragments selected from different rooms.
+function pickKeySpots(occupied=[]){
+    const used=new Set(occupied.map(p=>p.x+':'+p.y));
+    const zones=keyZones.map(z=>({
+        ...z,sites:z.sites.filter(p=>!used.has(p.x+':'+p.y))
+    })).filter(z=>z.sites.length);
+    const chosen=[];
+    for(const left of [true,false])for(const top of [true,false]){
+        const candidates=zones.filter(z=>
+            (left?z.x<20:z.x>30)&&(top?z.y<17:z.y>17));
+        chosen.push(...shuffle(candidates).slice(0,2));
+    }
+    chosen.push(...shuffle(zones.filter(z=>!chosen.includes(z)))
+        .slice(0,PARTS-chosen.length));
+    return shuffle(chosen).map(z=>shuffle(z.sites)[0]);
+}
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function tile(x,y){return grid[Math.floor(y/T)]?.[Math.floor(x/T)]!==0}
@@ -24,7 +99,7 @@ function create(code='LOCAL'){return {code,players:[],phase:'lobby',remaining:DU
 function addPlayer(g,id,name,bot=false){if(g.phase!=='lobby'||g.players.length>=MAX)return null;const p=player(id,name,bot);g.players.push(p);if(!g.host&&!bot)g.host=id;return p}
 const botNames=['Ash','Morgan','Rune','Wren','Sable','Vale','Rowan','Onyx','Hollow'];
 function fillBots(g,count){for(let i=0;g.players.length<count&&g.players.length<MAX;i++)addPlayer(g,'bot-'+i,botNames[i%botNames.length],true)}
-function start(g,forced=null){if(g.phase!=='lobby'||g.players.length<2)return false;const k=forced?g.players.find(p=>p.id===forced):null;const killer=k||g.players[Math.floor(Math.random()*g.players.length)];const spawn=shuffle(spots);g.players.forEach((p,i)=>{Object.assign(p,player(p.id,p.name,p.bot),spawn[i],{killer:p===killer})});g.phase='playing';g.remaining=DURATION;g.revealed=false;g.found=0;g.keys=shuffle(spots).filter(s=>dist(s,altar)>200).slice(0,PARTS).map((s,i)=>({...s,id:i,taken:false}));g.crucifix={...altar,available:false,holder:null};g.events=[];g.dead=[];g.winner=null;g.reason='';note(g,'The gates are sealed. Trust no one.');return true}
+function start(g,forced=null){if(g.phase!=='lobby'||g.players.length<2)return false;const k=forced?g.players.find(p=>p.id===forced):null;const killer=k||g.players[Math.floor(Math.random()*g.players.length)];const spawn=shuffle(spots);g.players.forEach((p,i)=>{Object.assign(p,player(p.id,p.name,p.bot),spawn[i],{killer:p===killer})});g.phase='playing';g.remaining=DURATION;g.revealed=false;g.found=0;g.keys=pickKeySpots(spawn.slice(0,g.players.length)).map((s,i)=>({...s,id:i,taken:false}));g.crucifix={...altar,available:false,holder:null};g.events=[];g.dead=[];g.winner=null;g.reason='';note(g,'The gates are sealed. Trust no one.');return true}
 function setInput(p,i,seq){if(!p||!Number.isSafeInteger(seq)||seq<=p.lastSeq)return; p.lastSeq=seq; p.input={x:clamp(Number(i.x)||0,-1,1),y:clamp(Number(i.y)||0,-1,1),angle:Number.isFinite(i.angle)?i.angle:0,sprint:!!i.sprint,attack:!!i.attack,dash:!!i.dash,interact:!!i.interact}}
 function end(g,winner,reason){g.phase='ended';g.winner=winner;g.reason=reason;note(g,reason,winner==='killer'?'danger':'success')}
 function eliminate(g,p,k){p.alive=false;p.moving=false;g.dead.push({x:p.x,y:p.y,name:p.name});if(p.crucifix){p.crucifix=false;g.crucifix.holder=null;g.crucifix.available=true;g.crucifix.x=p.x;g.crucifix.y=p.y;note(g,'The crucifix has been dropped.','gold')}
