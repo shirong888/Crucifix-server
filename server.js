@@ -273,3 +273,256 @@ setInterval(() => {
 }, 50).unref();
 
 console.log('CRUCIFIX WebSocket transport enabled');
+
+// CRUCIFIX v0.3.0 — Proximity voice signalling
+
+const voiceLinkMap = new Map();
+const VOICE_CONNECT_RANGE = 420;
+
+function voiceMember(socket) {
+
+    if (
+        !socket.voiceEnabled ||
+        socket.readyState !== WebSocket.OPEN
+    ) return null;
+
+    const session = liveSession(socket);
+
+    if (
+        !session ||
+        session.r.game.phase !== 'playing'
+    ) return null;
+
+    const p = session.r.game.players.find(
+        p => p.id === session.s.id
+    );
+
+    return p?.alive && !p.bot
+        ? {
+            socket,
+            p,
+            room: session.r.game.code
+        }
+        : null;
+}
+
+function voiceRoster(socket, peers) {
+
+    const key = peers.map(
+        p => p.id + ':' + p.link
+    ).sort().join('|');
+
+    const now = Date.now();
+
+    if (
+        socket.voiceRosterKey !== key ||
+        now - (socket.voiceRosterAt || 0) > 1000
+    ) {
+
+        socket.voiceRosterKey = key;
+        socket.voiceRosterAt = now;
+
+        liveSend(socket, {
+            type: 'voice:peers',
+            peers
+        });
+    }
+}
+
+liveServer.on('connection', socket => {
+
+    socket.voiceSocketId = rand();
+    socket.voiceEnabled = false;
+
+    socket.on('message', raw => {
+
+        let msg;
+
+        try {
+            msg = JSON.parse(raw.toString());
+        } catch {
+            return;
+        }
+
+        if (!msg || typeof msg !== 'object') return;
+
+        const session = liveSession(socket);
+
+        if (!session) return;
+
+        if (msg.type === 'voice:enable') {
+
+            socket.voiceEnabled = msg.enabled === true;
+
+            if (
+                socket.voiceEnabled &&
+                !voiceMember(socket)
+            ) {
+
+                socket.voiceEnabled = false;
+
+                liveSend(socket, {
+                    type: 'voice:error',
+                    message: 'Voice is only available to living players.'
+                });
+            }
+
+            socket.voiceRosterKey = null;
+
+            if (!socket.voiceEnabled) {
+                voiceRoster(socket, []);
+            }
+
+            return;
+        }
+
+        if (msg.type !== 'voice:signal') return;
+
+        const self = voiceMember(socket);
+        const link = voiceLinkMap.get(msg.link);
+
+        if (
+            !self ||
+            !link ||
+            !link.sockets.includes(socket)
+        ) return;
+
+        const other = voiceMember(
+            link.sockets.find(s => s !== socket)
+        );
+
+        if (
+            !other ||
+            other.room !== self.room ||
+            msg.to !== other.p.id ||
+            G.dist(self.p, other.p) > VOICE_CONNECT_RANGE
+        ) return;
+
+        const out = {
+            type: 'voice:signal',
+            from: self.p.id,
+            link: msg.link
+        };
+
+        const d = msg.description;
+        const c = msg.candidate;
+
+        if (
+            d &&
+            ['offer', 'answer'].includes(d.type) &&
+            typeof d.sdp === 'string' &&
+            d.sdp.length <= 6500
+        ) {
+
+            out.description = {
+                type: d.type,
+                sdp: d.sdp
+            };
+
+        } else if (
+            c &&
+            typeof c.candidate === 'string' &&
+            c.candidate.length <= 2048
+        ) {
+
+            out.candidate = {
+                candidate: c.candidate,
+
+                sdpMid:
+                    typeof c.sdpMid === 'string'
+                        ? c.sdpMid.slice(0, 100)
+                        : null,
+
+                sdpMLineIndex:
+                    Number.isInteger(c.sdpMLineIndex)
+                        ? c.sdpMLineIndex
+                        : null,
+
+                usernameFragment:
+                    typeof c.usernameFragment === 'string'
+                        ? c.usernameFragment.slice(0, 100)
+                        : null
+            };
+
+        } else return;
+
+        liveSend(other.socket, out);
+    });
+});
+
+setInterval(() => {
+
+    const members = [];
+
+    for (const socket of liveServer.clients) {
+
+        if (!socket.voiceEnabled) continue;
+
+        const member = voiceMember(socket);
+
+        if (member) {
+
+            members.push({
+                ...member,
+                peers: []
+            });
+
+        } else {
+
+            socket.voiceEnabled = false;
+
+            voiceRoster(socket, []);
+        }
+    }
+
+    const old = new Map(
+        [...voiceLinkMap.values()].map(l => [l.key, l])
+    );
+
+    voiceLinkMap.clear();
+
+    for (let i = 0; i < members.length; i++) {
+
+        for (let j = i + 1; j < members.length; j++) {
+
+            const a = members[i];
+            const b = members[j];
+
+            if (
+                a.room !== b.room ||
+                a.p.id === b.p.id ||
+                G.dist(a.p, b.p) > VOICE_CONNECT_RANGE
+            ) continue;
+
+            const key = [
+                a.socket.voiceSocketId,
+                b.socket.voiceSocketId
+            ].sort().join(':');
+
+            const link = old.get(key) || {
+                key,
+                id: rand(),
+                sockets: [a.socket, b.socket]
+            };
+
+            voiceLinkMap.set(link.id, link);
+
+            a.peers.push({
+                id: b.p.id,
+                name: b.p.name,
+                link: link.id
+            });
+
+            b.peers.push({
+                id: a.p.id,
+                name: a.p.name,
+                link: link.id
+            });
+        }
+    }
+
+    for (const m of members) {
+        voiceRoster(m.socket, m.peers);
+    }
+
+}, 150).unref();
