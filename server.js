@@ -526,3 +526,86 @@ setInterval(() => {
     }
 
 }, 150).unref();
+
+// CRUCIFIX v0.4.0 — public and private rooms
+const roomsOldApi = api;
+const roomsOldSnapshot = G.snapshot;
+
+G.snapshot = function(game, id) {
+    return {
+        ...roomsOldSnapshot(game, id),
+        visibility: rooms.get(game.code)?.visibility || 'private'
+    };
+};
+
+api = function(req, res, url, body) {
+    if (url === '/api/create') {
+        if (rooms.size >= MAX_ROOMS)
+            return err(res, 'Server room limit reached.', 503);
+
+        let code = codeGen();
+        while (rooms.has(code)) code = codeGen();
+
+        const r = {
+            game: G.create(code),
+            sessions: new Map(),
+            touched: Date.now(),
+            visibility: body.visibility === 'public' ? 'public' : 'private'
+        };
+
+        rooms.set(code, r);
+        return send(res, 200, enter(r, body.name));
+    }
+
+    if (url === '/api/rooms') {
+        const list = [];
+
+        for (const r of rooms.values()) {
+            const g = r.game;
+
+            if (r.visibility !== 'public' ||
+                g.phase !== 'lobby' ||
+                g.players.length >= G.MAX) continue;
+
+            list.push({
+                code: g.code,
+                host: g.players.find(p => p.id === g.host)?.name || 'Unknown',
+                players: g.players.length,
+                max: G.MAX
+            });
+        }
+
+        return send(res, 200, { rooms: list });
+    }
+
+    if (url === '/api/visibility') {
+        const r = rooms.get(roomCode(body.code));
+
+        if (!r) return err(res, 'Room not found', 404);
+
+        const s = r.sessions.get(body.token);
+
+        if (!s || s.id !== r.game.host)
+            return err(res, 'Only the host can do this.', 403);
+
+        if (r.game.phase !== 'lobby')
+            return err(res, 'Change visibility before starting.');
+
+        if (!['public', 'private'].includes(body.visibility))
+            return err(res, 'Invalid visibility.');
+
+        r.visibility = body.visibility;
+        s.last = Date.now();
+
+        return send(res, 200, { visibility: r.visibility });
+    }
+
+    if (url === '/api/join' && body.publicOnly === true) {
+        const r = rooms.get(roomCode(body.code));
+
+        if (r?.visibility !== 'public')
+            return err(res, 'This room is no longer public.', 404);
+    }
+
+    return roomsOldApi(req, res, url, body);
+};
