@@ -26,3 +26,250 @@ const file=u.pathname==='/'?'index.html':u.pathname.slice(1);if(!['index.html','
 let last=Date.now();setInterval(()=>{let now=Date.now(),dt=Math.min(.1,(now-last)/1000);last=now;for(const r of rooms.values()){for(const p of r.game.players)if(!p.bot&&p.lastInput&&now-p.lastInput>650)p.input={};G.tick(r.game,dt)}},1000/30).unref();
 setInterval(()=>{const now=Date.now();for(const r of rooms.values())for(const [token,s] of r.sessions)if(now-s.last>90000)remove(r,token)},10000).unref();
 server.listen(PORT,'0.0.0.0',()=>console.log('Crucifix server listening on http://localhost:'+PORT));
+
+// CRUCIFIX v0.2.0 — WebSocket transport
+
+const { WebSocketServer, WebSocket } = require('ws');
+
+const liveServer = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 8192,
+    perMessageDeflate: false
+});
+
+function liveSend(socket, data) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+
+    if (socket.bufferedAmount > 512 * 1024) {
+        socket.terminate();
+        return;
+    }
+
+    if (socket.bufferedAmount > 64 * 1024) return;
+
+    socket.send(JSON.stringify(data));
+}
+
+function liveSession(socket) {
+    const r = rooms.get(socket.roomCode);
+    const s = r?.sessions.get(socket.roomToken);
+
+    return s ? { r, s } : null;
+}
+
+function liveSnapshot(socket, r, s) {
+    liveSend(socket, {
+        type: 'snapshot',
+        state: G.snapshot(r.game, s.id),
+        echo: socket.echo
+    });
+
+    socket.echo = null;
+}
+
+liveServer.on('connection', (socket, req) => {
+
+    socket.on('error', () => {});
+
+    if (liveServer.clients.size > 400) {
+        socket.close(1013, 'Server busy');
+        return;
+    }
+
+    const allowed = process.env.FRONTEND_ORIGIN;
+    const origin = req.headers.origin;
+
+    if (
+        allowed &&
+        origin &&
+        origin !== allowed &&
+        origin !== 'https://' + req.headers.host &&
+        origin !== 'http://' + req.headers.host
+    ) {
+        socket.close(1008, 'Origin not allowed');
+        return;
+    }
+
+    const authTimeout = setTimeout(() => {
+        if (!socket.roomToken) {
+            socket.close(1008, 'Authentication required');
+        }
+    }, 5000);
+
+    socket.on('close', () => clearTimeout(authTimeout));
+
+    let rateStart = Date.now();
+    let messages = 0;
+
+    socket.on('message', raw => {
+
+        const now = Date.now();
+
+        if (now - rateStart >= 1000) {
+            rateStart = now;
+            messages = 0;
+        }
+
+        if (++messages > 90) {
+            socket.close(1008, 'Too many messages');
+            return;
+        }
+
+        let m;
+
+        try {
+            m = JSON.parse(raw.toString());
+        } catch {
+            return;
+        }
+
+        if (!m || typeof m !== 'object') return;
+
+        if (!socket.roomToken) {
+
+            if (m.type !== 'hello') return;
+            if (typeof m.token !== 'string') return;
+
+            socket.roomCode = roomCode(m.code);
+            socket.roomToken = m.token;
+
+            const session = liveSession(socket);
+
+            if (!session) {
+                liveSend(socket, {
+                    type: 'error',
+                    error: 'Session expired'
+                });
+
+                socket.close(1008, 'Session expired');
+                return;
+            }
+
+            clearTimeout(authTimeout);
+
+            session.s.last = now;
+
+            liveSnapshot(socket, session.r, session.s);
+
+            return;
+        }
+
+        const session = liveSession(socket);
+
+        if (!session) {
+            socket.close(1008, 'Session expired');
+            return;
+        }
+
+        const { r, s } = session;
+
+        s.last = now;
+
+        if (m.type === 'input') {
+
+            const p = r.game.players.find(
+                p => p.id === s.id
+            );
+
+            if (
+                p &&
+                r.game.phase === 'playing' &&
+                m.input &&
+                typeof m.input === 'object' &&
+                Number.isSafeInteger(m.seq) &&
+                m.seq > p.lastSeq
+            ) {
+
+                const input = {
+                    ...m.input,
+                    attack: !!(
+                        m.input.attack || p.input.attack
+                    ),
+                    dash: !!(
+                        m.input.dash || p.input.dash
+                    ),
+                    interact: !!(
+                        m.input.interact || p.input.interact
+                    )
+                };
+
+                G.setInput(p, input, m.seq);
+
+                p.lastInput = now;
+            }
+
+            if (Number.isFinite(m.stamp)) {
+                socket.echo = m.stamp;
+            }
+
+        } else if (
+            m.type === 'action' &&
+            ['start', 'reset'].includes(m.action)
+        ) {
+
+            api(null, {
+
+                writeHead(status) {
+                    this.status = status;
+                },
+
+                end(body) {
+                    const result = JSON.parse(body);
+
+                    if (result.error) {
+                        liveSend(socket, {
+                            type: 'error',
+                            error: result.error
+                        });
+                    } else if (result.state) {
+                        liveSend(socket, {
+                            type: 'snapshot',
+                            state: result.state
+                        });
+                    }
+                }
+
+            }, '/api/' + m.action, {
+
+                code: socket.roomCode,
+                token: socket.roomToken,
+                fill: m.fill === true
+
+            });
+        }
+    });
+});
+
+let liveTicks = 0;
+
+setInterval(() => {
+
+    liveTicks++;
+
+    for (const socket of liveServer.clients) {
+
+        if (!socket.roomToken) continue;
+
+        const session = liveSession(socket);
+
+        if (!session) {
+            socket.close(1008, 'Session expired');
+            continue;
+        }
+
+        if (
+            session.r.game.phase === 'playing' ||
+            liveTicks % 5 === 0
+        ) {
+            liveSnapshot(
+                socket,
+                session.r,
+                session.s
+            );
+        }
+    }
+
+}, 50).unref();
+
+console.log('CRUCIFIX WebSocket transport enabled');
