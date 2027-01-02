@@ -1,13 +1,14 @@
 (function(root,factory){const v=factory();if(typeof module!=='undefined'&&module.exports)module.exports=v;else root.Game=v;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-// CRUCIFIX v0.8.1 — two-hit survival and temporary protection.
+// CRUCIFIX v0.9.0 — red mist and survivor escape balance.
 const T=64,C=75,R=48,W=T*C,H=T*R,DURATION=720,PARTS=10,MAX=10;
 const COLLECT_TIME=5,HINT_INTERVAL=180,HINT_DURATION=20;
 const WALK_SPEED=151,SURVIVOR_SPRINT=245,KILLER_SPRINT=205;
-const SURVIVOR_DRAIN=27,KILLER_DRAIN=12,STAMINA_REGEN=17,EXHAUSTION_RESET=25;
+const SURVIVOR_DRAIN=20,KILLER_DRAIN=12,STAMINA_REGEN=17,EXHAUSTION_RESET=25;
 const DASH_COOLDOWN=6,DASH_DURATION=.23,DASH_SPEED=560,DASH_RECOVERY=.32;
 const HUNT_DURATION=6,THROW_SPEED=440,THROW_RANGE=480,THROW_HIT_RADIUS=21;
 const SURVIVOR_HEALTH=2,HIT_PROTECTION=3;
+const SCYTHE_RANGE=65,SCYTHE_COOLDOWN=2,INJURY_BOOST_DURATION=2,INJURY_BOOST_MULTIPLIER=1.25,INJURY_STAMINA=40;
 const grid=Array.from({length:R},(_,y)=>Array.from({length:C},(_,x)=>+(x===0||y===0||x===C-1||y===R-1)));
 function wallX(x,a,b,gaps=[]){for(let y=a;y<=b;y++)if(!gaps.includes(y))grid[y][x]=1}
 function wallY(y,a,b,gaps=[]){for(let x=a;x<=b;x++)if(!gaps.includes(x))grid[y][x]=1}
@@ -112,6 +113,8 @@ function strikeSurvivor(g,p,k){
     p.health=Math.max(0,p.health-1);
     if(p.health===0){eliminate(g,p,k);return}
     p.protectedFor=HIT_PROTECTION;
+    p.stamina=Math.min(100,p.stamina+INJURY_STAMINA);
+    if(p.stamina>=EXHAUSTION_RESET)p.exhausted=false;
     note(g,'A survivor was injured.','danger');
 }
 function nearFragment(g,p){
@@ -202,8 +205,8 @@ function attack(g,p){
     if(p.killer){
         // A dash closes distance, but cannot be combined with an instant swing.
         if(p.dashTime>0||p.dashRecover>0)return;
-        p.attackCd=1.35;p.attackFx=.28;
-        const hits=g.players.filter(q=>q.alive&&!q.killer&&q.protectedFor<=0&&dist(p,q)<98&&los(p,q))
+        p.attackCd=SCYTHE_COOLDOWN;p.attackFx=.28;
+        const hits=g.players.filter(q=>q.alive&&!q.killer&&q.protectedFor<=0&&dist(p,q)<SCYTHE_RANGE&&los(p,q))
             .filter(q=>Math.abs(Math.atan2(Math.sin(Math.atan2(q.y-p.y,q.x-p.x)-p.angle),
                 Math.cos(Math.atan2(q.y-p.y,q.x-p.x)-p.angle)))<1.10)
             .sort((a,b)=>dist(p,a)-dist(p,b));
@@ -235,6 +238,9 @@ function advanceMotion(p,i,dt,killer,revealed){
             if(p.stamina<=1e-8){p.stamina=0;p.exhausted=true}
         }else p.stamina=Math.min(100,p.stamina+dt*STAMINA_REGEN);
     }
+    // The first two seconds of the three-second injury shield also grant speed.
+    if(!killer&&p.protectedFor>HIT_PROTECTION-INJURY_BOOST_DURATION+1e-8)
+        speed*=INJURY_BOOST_MULTIPLIER;
     p.moving=Math.hypot(x,y)>.1;
     return {dx:x*speed*dt,dy:y*speed*dt};
 }
@@ -276,7 +282,7 @@ function escapeTarget(p,k){
     }
     return best;
 }
-function botInput(g,p,dt){const ai=p.ai;ai.wait=(ai.wait||0)-dt; const k=g.players.find(q=>q.killer&&q.alive);let target=null,attackNow=false,dash=false,run=false;let nearby=g.players.filter(q=>q.alive&&!q.killer&&q!==p).sort((a,b)=>dist(p,a)-dist(p,b));if(p.killer){target=nearby[0];if(target){attackNow=target.protectedFor<=0&&dist(p,target)<87&&los(p,target);dash=g.revealed&&dist(p,target)>95&&dist(p,target)<225&&los(p,target);run=g.revealed&&dist(p,target)>105}}
+function botInput(g,p,dt){const ai=p.ai;ai.wait=(ai.wait||0)-dt; const k=g.players.find(q=>q.killer&&q.alive);let target=null,attackNow=false,dash=false,run=false;let nearby=g.players.filter(q=>q.alive&&!q.killer&&q!==p).sort((a,b)=>dist(p,a)-dist(p,b));if(p.killer){target=nearby[0];if(target){attackNow=target.protectedFor<=0&&dist(p,target)<SCYTHE_RANGE-7&&los(p,target);dash=g.revealed&&dist(p,target)>95&&dist(p,target)<225&&los(p,target);run=g.revealed&&dist(p,target)>105}}
 else if(p.crucifix&&g.revealed&&k){target=k;attackNow=dist(p,k)<THROW_RANGE*.78&&los(p,k);run=!attackNow}
 else if((g.revealed||p.protectedFor>0)&&k&&dist(p,k)<235&&los(p,k)){target=escapeTarget(p,k);run=true}
 else {
@@ -325,5 +331,5 @@ function reset(g){const humans=g.players.filter(p=>!p.bot);Object.assign(g,creat
 function snapshot(g,id){const me=g.players.find(p=>p.id===id),remaining=g.keys.filter(k=>!k.taken);
 const nearby=g.phase==='playing'&&me?.alive?remaining.filter(k=>dist(me,k)<=475&&los(me,k)):[];
 return {code:g.code,phase:g.phase,remaining:g.remaining,revealed:g.revealed,found:g.found,keys:nearby,keyHint:keySignal(g,me,remaining),huntHint:hunterSignal(g,me),collection:g.phase==='playing'&&me?.alive&&!me.killer&&me.collectTime>0&&remaining.some(k=>k.id===me.collectId)?{id:me.collectId,elapsed:me.collectTime,required:COLLECT_TIME}:null,crucifix:{...g.crucifix},events:g.events,dead:g.dead,winner:g.winner,reason:g.reason,host:g.host,me:id,role:g.phase==='lobby'?null:me?.killer?'killer':'survivor',players:g.players.map(p=>({id:p.id,name:p.name,bot:p.bot,x:p.x,y:p.y,alive:p.alive,angle:p.angle,crucifix:p.crucifix,moving:p.moving,attackFx:(!p.killer||g.revealed||p.id===id)?p.attackFx:0,dashTime:p.dashTime,killer:g.revealed||g.phase==='ended'||p.id===id?p.killer:false,...(p.id===id||me?.killer||g.revealed?{health:p.alive?p.health:0,protectedFor:p.alive?p.protectedFor:0}:{}),...(p.id===id?{stamina:p.stamina,exhausted:p.exhausted,attackCd:p.attackCd,dashCd:p.dashCd,dashAngle:p.dashAngle,dashRecover:p.dashRecover}:{})}))}}
-return {T,C,R,W,H,DURATION,PARTS,MAX,COLLECT_TIME,HINT_INTERVAL,HINT_DURATION,WALK_SPEED,SURVIVOR_SPRINT,KILLER_SPRINT,SURVIVOR_DRAIN,KILLER_DRAIN,STAMINA_REGEN,EXHAUSTION_RESET,DASH_COOLDOWN,DASH_DURATION,DASH_SPEED,DASH_RECOVERY,HUNT_DURATION,THROW_SPEED,THROW_RANGE,THROW_HIT_RADIUS,SURVIVOR_HEALTH,HIT_PROTECTION,advanceMotion,grid,rooms,altar,dist,los,free,create,addPlayer,fillBots,start,tick,setInput,snapshot,reset,end};
+return {T,C,R,W,H,DURATION,PARTS,MAX,COLLECT_TIME,HINT_INTERVAL,HINT_DURATION,WALK_SPEED,SURVIVOR_SPRINT,KILLER_SPRINT,SURVIVOR_DRAIN,KILLER_DRAIN,STAMINA_REGEN,EXHAUSTION_RESET,DASH_COOLDOWN,DASH_DURATION,DASH_SPEED,DASH_RECOVERY,HUNT_DURATION,THROW_SPEED,THROW_RANGE,THROW_HIT_RADIUS,SURVIVOR_HEALTH,HIT_PROTECTION,SCYTHE_RANGE,SCYTHE_COOLDOWN,INJURY_BOOST_DURATION,INJURY_BOOST_MULTIPLIER,INJURY_STAMINA,advanceMotion,grid,rooms,altar,dist,los,free,create,addPlayer,fillBots,start,tick,setInput,snapshot,reset,end};
 });

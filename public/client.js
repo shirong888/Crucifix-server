@@ -11,7 +11,7 @@ const angleMix=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t;
 function resetMotion(){prediction=null;tracks.clear();lastSnapshot=0;pendingDash=false;hudKeys=-1;lastLobby=''}
 function walkPosition(p,dx,dy){const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/9));for(let n=0;n<steps;n++){if(G.free(p.x+dx/steps,p.y))p.x+=dx/steps;if(G.free(p.x,p.y+dy/steps))p.y+=dy/steps}}
 function sampleTrack(t,now){const f=clamp((now-t.at)/t.span,0,1);return {x:mix(t.from.x,t.to.x,f),y:mix(t.from.y,t.to.y,f),angle:angleMix(t.from.angle,t.to.angle,f)}}
-function startPrediction(p,now){prediction={id:p.id,x:p.x,y:p.y,angle:p.angle,stamina:p.stamina??100,dashCd:p.dashCd||0,dashTime:p.dashTime||0,dashRecover:p.dashRecover||0,dashAngle:p.dashAngle??p.angle,exhausted:!!p.exhausted,moving:false,fixX:0,fixY:0,lastMove:now,history:[]}}
+function startPrediction(p,now){prediction={id:p.id,x:p.x,y:p.y,angle:p.angle,stamina:p.stamina??100,health:p.health??G.SURVIVOR_HEALTH,protectedFor:p.protectedFor||0,dashCd:p.dashCd||0,dashTime:p.dashTime||0,dashRecover:p.dashRecover||0,dashAngle:p.dashAngle??p.angle,exhausted:!!p.exhausted,moving:false,fixX:0,fixY:0,lastMove:now,history:[]}}
 function acceptSnapshot(next,rtt=0){
  const now=performance.now(), prev=state;
  if(rtt>0)ping=ping*.82+clamp(rtt,1,1000)*.18;
@@ -35,7 +35,8 @@ function acceptSnapshot(next,rtt=0){
   if(now-q.lastMove>Math.max(300,ping*2))sample=q;
   const dx=p.x-sample.x,dy=p.y-sample.y;
   if(Math.hypot(dx,dy)>115){startPrediction(p,now)}
-  else{q.fixX=dx;q.fixY=dy;if(Math.abs(q.stamina-p.stamina)>15||q.exhausted!==!!p.exhausted){q.stamina=p.stamina;q.exhausted=!!p.exhausted;}
+  else{q.fixX=dx;q.fixY=dy;if(q.health!==p.health||Math.abs(q.stamina-p.stamina)>15||q.exhausted!==!!p.exhausted){q.stamina=p.stamina;q.exhausted=!!p.exhausted;}
+    q.health=p.health??G.SURVIVOR_HEALTH;q.protectedFor=p.protectedFor||0;
     if(p.dashCd>0){
       const cd=Math.max(0,p.dashCd-ping/1000);
       if(q.dashCd<=0&&cd>0){q.dashTime=Math.max(0,(p.dashTime||0)-ping/1000);q.dashAngle=p.dashAngle??p.angle}
@@ -54,6 +55,7 @@ function predictFrame(dt,now){
  const p=me(),q=prediction;if(!q||!p?.alive||state?.phase!=='playing'||now-lastSnapshot>800)return;
  const i={...movementInput(),dash:pendingDash};
  pendingDash=false;
+ q.protectedFor=Math.max(0,(q.protectedFor||0)-dt);
  const motion=G.advanceMotion(q,i,dt,state.role==='killer',state.revealed);
  if(q.moving)q.lastMove=now;
  walkPosition(q,motion.dx,motion.dy);
@@ -200,17 +202,60 @@ if(state.phase==='playing'&&p.protectedFor>0){
 if(p.dashTime>0){c.strokeStyle='#e49a8766';c.lineWidth=6;c.beginPath();c.moveTo(0,0);c.lineTo(-Math.cos(p.angle)*40,-Math.sin(p.angle)*40);c.stroke()}c.fillStyle='#0a080c85';c.beginPath();c.ellipse(2,10,20,13,0,0,Math.PI*2);c.fill();if(isMe){c.strokeStyle='#d9b17c';c.lineWidth=1.5;c.beginPath();c.arc(0,0,22,0,Math.PI*2);c.stroke()}c.rotate(p.angle+Math.PI/2);c.fillStyle='#35323b';c.fillRect(-10,6+walk,8,11);c.fillRect(2,6-walk,8,11);c.fillStyle='#8c8586';c.beginPath();c.ellipse(0,-1,13,17,0,0,Math.PI*2);c.fill();c.strokeStyle='#a7a0a0';c.lineWidth=1.2;c.stroke();c.fillStyle='#4e4b54';c.beginPath();c.ellipse(0,-6,9,10,0,0,Math.PI*2);c.fill();c.fillStyle='#d2c8bc';c.fillRect(-5,-12,10,4);
 if(killer){c.strokeStyle='#ba8c70';c.lineWidth=3;c.beginPath();c.moveTo(14,17);c.lineTo(17,-29);c.stroke();c.fillStyle='#ded9df';c.beginPath();c.moveTo(17,-27);c.quadraticCurveTo(0,-40,-14,-24);c.quadraticCurveTo(2,-32,17,-16);c.closePath();c.fill()}
 if(p.crucifix)relic(c,-16,-7,.6);c.restore();
-if(p.attackFx>0&&(killer||p.crucifix)){c.save();c.translate(p.x,p.y);c.strokeStyle=p.crucifix?'#ffe5ab':'#cc9d9a';c.globalAlpha=Math.min(1,p.attackFx*4);c.lineWidth=5;c.beginPath();if(p.crucifix)c.arc(0,0,100*(1-p.attackFx/.5),0,Math.PI*2);else c.arc(0,0,74,p.angle-1.1,p.angle+1.1);c.stroke();c.restore()}c.font='11px Segoe UI';c.textAlign='center';c.fillStyle=killer?'#ffa198':isMe?'#f5d2a2':'#c6c1cb';c.fillText(isMe?'YOU':p.name,p.x,p.y+32);
+if(p.attackFx>0&&(killer||p.crucifix)){c.save();c.translate(p.x,p.y);c.strokeStyle=p.crucifix?'#ffe5ab':'#cc9d9a';c.globalAlpha=Math.min(1,p.attackFx*4);c.lineWidth=5;c.beginPath();if(p.crucifix)c.arc(0,0,100*(1-p.attackFx/.5),0,Math.PI*2);else c.arc(0,0,G.SCYTHE_RANGE,p.angle-1.1,p.angle+1.1);c.stroke();c.restore()}c.font='11px Segoe UI';c.textAlign='center';c.fillStyle=killer?'#ffa198':isMe?'#f5d2a2':'#c6c1cb';c.fillText(isMe?'YOU':p.name,p.x,p.y+32);
 if(p.health===1&&!killer&&!isMe){
     c.fillStyle='#f37877';c.beginPath();c.arc(p.x,p.y-25,3,0,Math.PI*2);c.fill();
 }}
+// The mist uses a pre-rendered texture. No per-frame particle or gradient allocation.
+const KILLER_MIST_RADIUS=112;
+let killerMistTexture=null;
+function getKillerMistTexture(){
+    if(killerMistTexture)return killerMistTexture;
+    const sprite=document.createElement('canvas'),size=256;
+    sprite.width=sprite.height=size;
+    const c=sprite.getContext('2d');
+    function cloud(x,y,r,alpha){
+        const g=c.createRadialGradient(x,y,0,x,y,r);
+        g.addColorStop(0,'rgba(255,24,38,'+alpha+')');
+        g.addColorStop(.28,'rgba(235,12,35,'+(alpha*.78)+')');
+        g.addColorStop(.65,'rgba(174,7,23,'+(alpha*.32)+')');
+        g.addColorStop(1,'rgba(140,0,17,0)');
+        c.fillStyle=g;c.fillRect(x-r,y-r,r*2,r*2);
+    }
+    cloud(128,128,124,.48);
+    cloud(90,110,88,.25);cloud(160,105,82,.22);
+    cloud(132,168,84,.26);cloud(169,153,69,.20);
+    cloud(115,119,53,.28);
+    killerMistTexture=sprite;return sprite;
+}
+function visibleKillerMist(p,v){
+    if(state?.phase!=='playing'||!state.revealed||!p.alive||!p.killer)return false;
+    const x=(p.x-cam.x)*cam.z,y=(p.y-cam.y)*cam.z,r=KILLER_MIST_RADIUS*cam.z*1.08;
+    if(x<-r||y<-r||x>cam.w+r||y>cam.h+r)return false;
+    // The mist is a warning in the visible arena, not a wallhack.
+    return p.id===v.id||G.los(v,p);
+}
+function drawKillerMist(p,time){
+    const x=(p.x-cam.x)*cam.z,y=(p.y-cam.y)*cam.z;
+    const radius=KILLER_MIST_RADIUS*cam.z*(1+.045*Math.sin(time*2.7));
+    ctx.save();ctx.translate(x,y);ctx.rotate(time*.15);
+    ctx.globalCompositeOperation='screen';
+    ctx.globalAlpha=.88+.10*Math.sin(time*2.1);
+    ctx.drawImage(getKillerMistTexture(),-radius,-radius,radius*2,radius*2);
+    ctx.restore();
+}
 function render(time){if(!state||$('game').hidden)return;const v=viewer();if(!v)return;const rect=canvas.getBoundingClientRect();let w=rect.width,h=rect.height,dpr=Math.min(devicePixelRatio||1,1.5);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#101014';ctx.fillRect(0,0,w,h);const z=Math.max(.65,Math.min(1.13,w/900));cam={w,h,z,x:Math.max(0,Math.min(G.W-w/z,v.x-w/(2*z))),y:Math.max(0,Math.min(G.H-h/z,v.y-h/(2*z)))};ctx.save();ctx.scale(z,z);ctx.translate(-cam.x,-cam.y);drawMapBackground(ctx);const a=G.altar;if(!state.crucifix.available&&state.found<G.PARTS){ctx.fillStyle='#8c7068';ctx.fillRect(a.x-6,a.y-4,12,10);ctx.strokeStyle='#b2957b';ctx.beginPath();ctx.arc(a.x,a.y-4,4,Math.PI,0);ctx.stroke()}
 for(const k of state.keys){if(G.dist(v,k)>420||!G.los(v,k))continue;ctx.save();ctx.translate(k.x,k.y);ctx.rotate(time*.7);ctx.shadowColor='#e1b076';ctx.shadowBlur=14;ctx.fillStyle='#edbd7c';ctx.beginPath();ctx.moveTo(0,-11);ctx.lineTo(9,0);ctx.lineTo(0,11);ctx.lineTo(-9,0);ctx.closePath();ctx.fill();ctx.restore()}
 if(state.crucifix.available&&G.dist(v,state.crucifix)<475&&G.los(v,state.crucifix))relic(ctx,state.crucifix.x,state.crucifix.y,1.15);
 drawThrownCrucifix(v,time);
 for(const d of state.dead){if(G.dist(v,d)>415||!G.los(v,d))continue;ctx.strokeStyle='#927a7b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(d.x-7,d.y-7);ctx.lineTo(d.x+7,d.y+7);ctx.moveTo(d.x+7,d.y-7);ctx.lineTo(d.x-7,d.y+7);ctx.stroke()}
-for(const raw of state.players){const p=visualPlayer(raw,time*1000);if(p.id===v.id||(G.dist(v,p)<390&&G.los(v,p)))drawPlayer(ctx,p,v,time)}
-ctx.restore();const vx=(v.x-cam.x)*z,vy=(v.y-cam.y)*z;let grad=ctx.createRadialGradient(vx,vy,85*z,vx,vy,430*z);grad.addColorStop(0,'#08070a00');grad.addColorStop(.55,'#08070a14');grad.addColorStop(1,'#08070ad8');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);drawMinimap(v);drawKeyGuide(v,time);drawHuntGuide(v)}
+let mistOrigin=null;
+for(const raw of state.players){
+    const p=visualPlayer(raw,time*1000),mist=visibleKillerMist(p,v);
+    if(mist)mistOrigin=p;
+    if(p.id===v.id||mist||(G.dist(v,p)<390&&G.los(v,p)))drawPlayer(ctx,p,v,time);
+}
+ctx.restore();const vx=(v.x-cam.x)*z,vy=(v.y-cam.y)*z;let grad=ctx.createRadialGradient(vx,vy,85*z,vx,vy,430*z);grad.addColorStop(0,'#08070a00');grad.addColorStop(.55,'#08070a14');grad.addColorStop(1,'#08070ad8');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);if(mistOrigin)drawKillerMist(mistOrigin,time);drawMinimap(v);drawKeyGuide(v,time);drawHuntGuide(v)}
 function visibleKeyHints(){
     if(state?.phase!=='playing'||state.role!=='survivor'||!me()?.alive||!(state.keyHint?.seconds>0))return [];
     return state.keyHint.sites||[];
@@ -1264,7 +1309,7 @@ updateHud = function() {
 };
 const mapRules = document.querySelectorAll('.rules article p');
 if (mapRules[1])
-    mapRules[1].textContent = 'Survivors survive one scythe hit and gain three seconds of protection. After the reveal they sprint faster, but the killer runs longer and tracks survivors for six seconds after each kill.';
+    mapRules[1].textContent = 'Survive the first hit with three seconds of protection and a brief speed boost. The revealed killer emits red mist, runs longer, and tracks survivors for six seconds after each kill.';
 if (mapRules[2])
     mapRules[2].textContent =
         'Hold E for five seconds to recover each of ten key fragments. Key signals appear every three minutes. Aim and throw the unlocked crucifix at the revealed killer.';
