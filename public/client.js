@@ -11,7 +11,7 @@ const angleMix=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t;
 function resetMotion(){prediction=null;tracks.clear();lastSnapshot=0;pendingDash=false;hudKeys=-1;lastLobby=''}
 function walkPosition(p,dx,dy){const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/9));for(let n=0;n<steps;n++){if(G.free(p.x+dx/steps,p.y))p.x+=dx/steps;if(G.free(p.x,p.y+dy/steps))p.y+=dy/steps}}
 function sampleTrack(t,now){const f=clamp((now-t.at)/t.span,0,1);return {x:mix(t.from.x,t.to.x,f),y:mix(t.from.y,t.to.y,f),angle:angleMix(t.from.angle,t.to.angle,f)}}
-function startPrediction(p,now){prediction={id:p.id,x:p.x,y:p.y,angle:p.angle,stamina:p.stamina??100,dashCd:p.dashCd||0,dashTime:p.dashTime||0,dashAngle:p.angle,moving:false,fixX:0,fixY:0,lastMove:now,history:[]}}
+function startPrediction(p,now){prediction={id:p.id,x:p.x,y:p.y,angle:p.angle,stamina:p.stamina??100,dashCd:p.dashCd||0,dashTime:p.dashTime||0,dashRecover:p.dashRecover||0,dashAngle:p.dashAngle??p.angle,exhausted:!!p.exhausted,moving:false,fixX:0,fixY:0,lastMove:now,history:[]}}
 function acceptSnapshot(next,rtt=0){
  const now=performance.now(), prev=state;
  if(rtt>0)ping=ping*.82+clamp(rtt,1,1000)*.18;
@@ -35,28 +35,28 @@ function acceptSnapshot(next,rtt=0){
   if(now-q.lastMove>Math.max(300,ping*2))sample=q;
   const dx=p.x-sample.x,dy=p.y-sample.y;
   if(Math.hypot(dx,dy)>115){startPrediction(p,now)}
-  else{q.fixX=dx;q.fixY=dy;if(Math.abs(q.stamina-p.stamina)>22)q.stamina=p.stamina;
-    if(q.dashCd>0&&p.dashCd>0)q.dashCd=Math.max(q.dashCd,p.dashCd-ping/1000);}
+  else{q.fixX=dx;q.fixY=dy;if(Math.abs(q.stamina-p.stamina)>15||q.exhausted!==!!p.exhausted){q.stamina=p.stamina;q.exhausted=!!p.exhausted;}
+    if(p.dashCd>0){
+      const cd=Math.max(0,p.dashCd-ping/1000);
+      if(q.dashCd<=0&&cd>0){q.dashTime=Math.max(0,(p.dashTime||0)-ping/1000);q.dashAngle=p.dashAngle??p.angle}
+      q.dashCd=Math.max(q.dashCd,cd);
+      q.dashRecover=Math.max(q.dashRecover||0,(p.dashRecover||0)-ping/1000);
+    }}
  }
  lastSnapshot=now;
 }
 function visualPlayer(p,now=performance.now()){
  if(mode!=='online'||state?.phase!=='playing'||!p.alive)return p;
- if(p.id===playerId&&prediction)return {...p,x:prediction.x,y:prediction.y,angle:prediction.angle,moving:prediction.moving,stamina:prediction.stamina,dashTime:prediction.dashTime,dashCd:prediction.dashCd};
+ if(p.id===playerId&&prediction)return {...p,x:prediction.x,y:prediction.y,angle:prediction.angle,moving:prediction.moving,stamina:prediction.stamina,dashTime:prediction.dashTime,dashCd:prediction.dashCd,dashRecover:prediction.dashRecover,exhausted:prediction.exhausted};
  const track=tracks.get(p.id);return track?{...p,...sampleTrack(track,now)}:p
 }
 function predictFrame(dt,now){
  const p=me(),q=prediction;if(!q||!p?.alive||state?.phase!=='playing'||now-lastSnapshot>800)return;
- const i=movementInput();q.angle=i.angle;q.dashCd=Math.max(0,q.dashCd-dt);
- q.dashTime=Math.max(0,q.dashTime-dt);
- if(pendingDash&&state.role==='killer'&&state.revealed&&q.dashCd<=0){q.dashCd=6;q.dashTime=.24;q.dashAngle=i.angle}
+ const i={...movementInput(),dash:pendingDash};
  pendingDash=false;
- let x=i.x,y=i.y,len=Math.hypot(x,y);if(len>1){x/=len;y/=len}
- let sprint=i.sprint&&len>.1&&q.stamina>2,speed=sprint?220:151;if(state.role==='killer'&&state.revealed)speed+=12;
- q.stamina=clamp(q.stamina+dt*(sprint?-27:17),0,100);
- if(q.dashTime>0){x=Math.cos(q.dashAngle);y=Math.sin(q.dashAngle);speed=700}
- q.moving=Math.hypot(x,y)>.1;if(q.moving)q.lastMove=now;
- walkPosition(q,x*speed*dt,y*speed*dt);
+ const motion=G.advanceMotion(q,i,dt,state.role==='killer',state.revealed);
+ if(q.moving)q.lastMove=now;
+ walkPosition(q,motion.dx,motion.dy);
  // Correction is spread across frames and remains collision-aware.
  const f=1-Math.exp(-dt*12),cx=q.fixX*f,cy=q.fixY*f;walkPosition(q,cx,cy);q.fixX-=cx;q.fixY-=cy;
  q.history.push({at:now,x:q.x,y:q.y});while(q.history.length>90||q.history[0]?.at<now-1500)q.history.shift()
@@ -103,13 +103,22 @@ const held=k=>keys.has(k);function me(){return state?.players.find(p=>p.id===pla
 function viewer(){const p=me();if(p?.alive)return visualPlayer(p);const alive=state?.players.filter(a=>a.alive)||[];const selected=alive[spectate%Math.max(1,alive.length)]||p;return selected?visualPlayer(selected):null}
 function movementInput(){const x=(held('d')||held('arrowright')?1:0)-(held('a')||held('arrowleft')?1:0),y=(held('s')||held('arrowdown')?1:0)-(held('w')||held('arrowup')?1:0),raw=me(),p=raw?visualPlayer(raw):null;let angle=p?.angle||0;if(mouse.active&&p){angle=Math.atan2(mouse.y/cam.z+cam.y-p.y,mouse.x/cam.z+cam.x-p.x)}else if(x||y)angle=Math.atan2(y,x);return {x,y,angle,sprint:held('shift')}}
 function readInput(){const i={...movementInput(),attack:attack||held(' '),dash,interact:interact||held('e'),holdCollect:held('e')};attack=dash=interact=false;return i}
-window.addEventListener('keydown',e=>{if($('game').hidden||e.target.matches('input,select,textarea'))return;let k=e.key.toLowerCase();if([' ','arrowup','arrowdown','arrowleft','arrowright','tab'].includes(k))e.preventDefault();if(!e.repeat){if(k==='q'){dash=true;pendingDash=true}if(k==='e')interact=true;if(k==='tab'&&!me()?.alive)spectate++}keys.add(k)});
-window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));window.addEventListener('blur',cleanInput);canvas.addEventListener('pointermove',e=>{const r=canvas.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top,active:true}});canvas.addEventListener('pointerdown',e=>{if(e.button===0){const r=canvas.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top,active:true};attack=true;canvas.focus()}});
+window.addEventListener('keydown',e=>{if($('game').hidden||e.target.matches('input,select,textarea'))return;let k=e.key.toLowerCase();if([' ','arrowup','arrowdown','arrowleft','arrowright','tab'].includes(k))e.preventDefault();if(!e.repeat){if(k==='e')interact=true;if(k==='tab'&&!me()?.alive)spectate++}keys.add(k)});
+window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));window.addEventListener('blur',cleanInput);canvas.addEventListener('pointermove',e=>{const r=canvas.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top,active:true}});canvas.addEventListener('pointerdown',e=>{
+    if(e.button!==0&&e.button!==2)return;
+    if(state?.phase!=='playing'||!me()?.alive)return;
+    const r=canvas.getBoundingClientRect();
+    mouse={x:e.clientX-r.left,y:e.clientY-r.top,active:true};
+    if(e.button===0)attack=true;
+    else if(state.role==='killer'&&state.revealed){dash=true;pendingDash=true;e.preventDefault()}
+    canvas.focus();
+});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
 function updateHud(){if(!state||state.phase==='lobby')return;const raw=me(),p=raw?visualPlayer(raw):null,r=state.role,remain=Math.ceil(state.remaining);$('timer').textContent=[Math.floor(remain/60),remain%60].map(n=>String(n).padStart(2,'0')).join(':');$('roleTag').textContent=r==='killer'?'KILLER':'SURVIVOR';$('roleTag').classList.toggle('killer',r==='killer');$('revealed').textContent=state.revealed?'KILLER REVEALED':'KILLER HIDDEN';$('revealed').classList.toggle('danger',state.revealed);$('alive').textContent=(state.players.filter(q=>q.alive).length-(state.players.some(q=>q.alive&&q.killer)?1:state.revealed||state.phase==='ended'?0:1))+' survivors left';
 if(hudKeys!==state.found){hudKeys=state.found;$('keyIcons').innerHTML=Array.from({length:G.PARTS},(_,i)=>'<b class="'+(i<state.found?'found':'')+'">◆</b>').join('')+'<span>'+state.found+'/'+G.PARTS+'</span>';}
-$('objectiveText').textContent=state.crucifix.holder?'Crucifix claimed':state.crucifix.available?'Crucifix unlocked':'Find the key fragments';$('playerStatus').textContent=p?.alive?'ALIVE':'SPECTATING · TAB';$('stamina').style.width=(p?.stamina||0)+'%';show('dashMeter',r==='killer');$('dashText').textContent=!state.revealed?'DASH LOCKED':p?.dashCd>0?'DASH '+p.dashCd.toFixed(1)+'s':'DASH READY';$('dashBar').style.width=state.revealed?100*(1-(p?.dashCd||0)/6)+'%':'0%';$('mission').textContent=r==='killer'?state.revealed?'Eliminate all survivors.':'Blend in. Your first elimination reveals you.':p?.crucifix?'Click or SPACE near the killer to banish them.':'Find the fragments. Stay alive.';
+$('objectiveText').textContent=state.crucifix.flight?'Crucifix in flight':state.crucifix.holder?'Crucifix claimed':state.crucifix.available?'Crucifix ready to recover':state.found===G.PARTS?'Crucifix expended':'Find the key fragments';$('playerStatus').textContent=p?.alive?'ALIVE':'SPECTATING · TAB';$('stamina').style.width=(p?.stamina||0)+'%';show('dashMeter',r==='killer');$('dashText').textContent=!state.revealed?'DASH LOCKED':p?.dashTime>0?'DASHING':p?.dashRecover>0?'RECOVERING':p?.dashCd>0?'DASH '+p.dashCd.toFixed(1)+'s':'DASH READY · RMB';$('dashBar').style.width=state.revealed?100*clamp(1-(p?.dashCd||0)/G.DASH_COOLDOWN,0,1)+'%':'0%';$('mission').textContent=r==='killer'?state.revealed?'Right-click to dash. Swing after recovery.':'Blend in. Your first elimination reveals you.':p?.crucifix?'Aim and left-click / SPACE to throw the crucifix.':'Find the fragments. Stay alive.';
 const ev=state.events.map(e=>e.id).join(',');if(ev!==eventVersion){eventVersion=ev;$('feed').innerHTML=state.events.slice(0,4).map(e=>'<div class="event '+esc(e.type)+'">'+esc(e.text)+'</div>').join('')}
-let prompt='';if(p?.alive&&r==='survivor'){if(state.keys.some(k=>G.dist(p,k)<55&&G.los(p,k)))prompt='HOLD E · Collect fragment (5s)';if(state.crucifix.available&&G.dist(p,state.crucifix)<65&&G.los(p,state.crucifix))prompt='E · Take the crucifix';if(p.crucifix&&state.revealed)prompt='CLICK / SPACE · Banish within range'}$('prompt').textContent=prompt;updateKeyHud(p);
+let prompt='';if(p?.alive&&r==='survivor'){if(state.keys.some(k=>G.dist(p,k)<55&&G.los(p,k)))prompt='HOLD E · Collect fragment (5s)';if(state.crucifix.available&&G.dist(p,state.crucifix)<65&&G.los(p,state.crucifix))prompt='E · Take the crucifix';if(p.crucifix)prompt=state.revealed?'AIM + CLICK / SPACE · Throw crucifix':'Crucifix ready · wait for killer reveal'}$('prompt').textContent=prompt;updateKeyHud(p);
 if(state.phase==='ended'){show('result');$('resultTitle').textContent=state.winner==='killer'?'The killer wins':'The survivors win';$('resultReason').textContent=state.reason;$('again').textContent=mode==='online'&&state.host!==playerId?'Return to menu':'Play again'}
 }
 // Original in-engine graphics: hand-drawn game silhouettes and a tiled abbey.
@@ -183,12 +192,17 @@ if(p.attackFx>0&&(killer||p.crucifix)){c.save();c.translate(p.x,p.y);c.strokeSty
 function render(time){if(!state||$('game').hidden)return;const v=viewer();if(!v)return;const rect=canvas.getBoundingClientRect();let w=rect.width,h=rect.height,dpr=Math.min(devicePixelRatio||1,1.5);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#101014';ctx.fillRect(0,0,w,h);const z=Math.max(.65,Math.min(1.13,w/900));cam={w,h,z,x:Math.max(0,Math.min(G.W-w/z,v.x-w/(2*z))),y:Math.max(0,Math.min(G.H-h/z,v.y-h/(2*z)))};ctx.save();ctx.scale(z,z);ctx.translate(-cam.x,-cam.y);drawMapBackground(ctx);const a=G.altar;if(!state.crucifix.available&&state.found<G.PARTS){ctx.fillStyle='#8c7068';ctx.fillRect(a.x-6,a.y-4,12,10);ctx.strokeStyle='#b2957b';ctx.beginPath();ctx.arc(a.x,a.y-4,4,Math.PI,0);ctx.stroke()}
 for(const k of state.keys){if(G.dist(v,k)>420||!G.los(v,k))continue;ctx.save();ctx.translate(k.x,k.y);ctx.rotate(time*.7);ctx.shadowColor='#e1b076';ctx.shadowBlur=14;ctx.fillStyle='#edbd7c';ctx.beginPath();ctx.moveTo(0,-11);ctx.lineTo(9,0);ctx.lineTo(0,11);ctx.lineTo(-9,0);ctx.closePath();ctx.fill();ctx.restore()}
 if(state.crucifix.available&&G.dist(v,state.crucifix)<475&&G.los(v,state.crucifix))relic(ctx,state.crucifix.x,state.crucifix.y,1.15);
+drawThrownCrucifix(v,time);
 for(const d of state.dead){if(G.dist(v,d)>415||!G.los(v,d))continue;ctx.strokeStyle='#927a7b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(d.x-7,d.y-7);ctx.lineTo(d.x+7,d.y+7);ctx.moveTo(d.x+7,d.y-7);ctx.lineTo(d.x-7,d.y+7);ctx.stroke()}
 for(const raw of state.players){const p=visualPlayer(raw,time*1000);if(p.id===v.id||(G.dist(v,p)<390&&G.los(v,p)))drawPlayer(ctx,p,v,time)}
-ctx.restore();const vx=(v.x-cam.x)*z,vy=(v.y-cam.y)*z;let grad=ctx.createRadialGradient(vx,vy,85*z,vx,vy,430*z);grad.addColorStop(0,'#08070a00');grad.addColorStop(.55,'#08070a14');grad.addColorStop(1,'#08070ad8');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);drawMinimap(v);drawKeyGuide(v,time)}
+ctx.restore();const vx=(v.x-cam.x)*z,vy=(v.y-cam.y)*z;let grad=ctx.createRadialGradient(vx,vy,85*z,vx,vy,430*z);grad.addColorStop(0,'#08070a00');grad.addColorStop(.55,'#08070a14');grad.addColorStop(1,'#08070ad8');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);drawMinimap(v);drawKeyGuide(v,time);drawHuntGuide(v)}
 function visibleKeyHints(){
     if(state?.phase!=='playing'||state.role!=='survivor'||!me()?.alive||!(state.keyHint?.seconds>0))return [];
     return state.keyHint.sites||[];
+}
+function visibleHuntHints(){
+    if(state?.phase!=='playing'||state.role!=='killer'||!me()?.alive||!(state.huntHint?.seconds>0))return [];
+    return state.huntHint.sites||[];
 }
 function drawMinimap(v){
     prepareMap();const s=map.width/G.C;
@@ -197,6 +211,10 @@ function drawMinimap(v){
         const x=k.x/G.T*s,y=k.y/G.T*s;
         mc.fillStyle='#ffcb63';mc.strokeStyle='#241714';mc.lineWidth=1;
         mc.beginPath();mc.moveTo(x,y-4);mc.lineTo(x+4,y);mc.lineTo(x,y+4);mc.lineTo(x-4,y);mc.closePath();mc.fill();mc.stroke();
+    }
+    for(const k of visibleHuntHints()){
+        mc.fillStyle='#f37877';mc.strokeStyle='#241714';mc.lineWidth=1;
+        mc.beginPath();mc.arc(k.x/G.T*s,k.y/G.T*s,3.8,0,Math.PI*2);mc.fill();mc.stroke();
     }
     mc.fillStyle='#fff0d6';mc.beginPath();mc.arc(v.x/G.T*s,v.y/G.T*s,3,0,Math.PI*2);mc.fill();
 }
@@ -219,6 +237,42 @@ function drawKeyGuide(v,time){
         ctx.beginPath();ctx.moveTo(15,0);ctx.lineTo(-8,-9);ctx.lineTo(-4,0);ctx.lineTo(-8,9);ctx.closePath();ctx.fill();
         ctx.rotate(-angle);ctx.font='bold 10px Segoe UI';ctx.textAlign='center';
         ctx.fillText('KEY · '+Math.ceil(near/G.T)+' tiles',0,23);
+    }
+    ctx.restore();
+}
+function drawThrownCrucifix(v,time){
+    const c=state.crucifix,f=c.flight;
+    if(!f||G.dist(v,c)>500||!G.los(v,c))return;
+    ctx.save();ctx.strokeStyle='#efc78088';ctx.lineWidth=4;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(c.x-Math.cos(f.angle)*25,c.y-Math.sin(f.angle)*25);
+    ctx.lineTo(c.x,c.y);ctx.stroke();
+    ctx.translate(c.x,c.y);ctx.rotate(f.angle+time*11);
+    relic(ctx,0,0,.92,'#ffde9a');ctx.restore();
+}
+function drawHuntGuide(v){
+    const sites=visibleHuntHints();
+    if(!sites.length)return;
+    // Group similar directions so clusters do not stack unreadable arrows.
+    const groups=new Map();
+    for(const site of sites){
+        const angle=Math.atan2(site.y-v.y,site.x-v.x);
+        const bucket=(Math.round(angle/(Math.PI/8))+16)%16;
+        const entry=groups.get(bucket)||{angle,count:0,dist:Infinity};
+        const d=G.dist(v,site);
+        if(d<entry.dist){entry.angle=angle;entry.dist=d}
+        entry.count++;groups.set(bucket,entry);
+    }
+    ctx.save();ctx.fillStyle='#f37877';ctx.shadowColor='#9d3f40';ctx.shadowBlur=6;
+    const vx=(v.x-cam.x)*cam.z,vy=(v.y-cam.y)*cam.z;
+    for(const {angle,count} of groups.values()){
+        const x=clamp(vx+Math.cos(angle)*95,22,Math.max(22,cam.w-22));
+        const y=clamp(vy+Math.sin(angle)*95,34,Math.max(34,cam.h-34));
+        ctx.save();ctx.translate(x,y);ctx.rotate(angle);
+        ctx.beginPath();ctx.moveTo(13,0);ctx.lineTo(-8,-8);ctx.lineTo(-4,0);ctx.lineTo(-8,8);ctx.closePath();ctx.fill();
+        if(count>1){
+            ctx.rotate(-angle);ctx.font='bold 10px Segoe UI';ctx.textAlign='center';ctx.fillText('×'+count,0,19);
+        }
+        ctx.restore();
     }
     ctx.restore();
 }
@@ -1194,14 +1248,17 @@ updateHud = function() {
     }
 };
 const mapRules = document.querySelectorAll('.rules article p');
+if (mapRules[1])
+    mapRules[1].textContent = 'After the reveal, survivors sprint faster, but the killer can sprint longer and senses surviving players for six seconds after each elimination.';
 if (mapRules[2])
     mapRules[2].textContent =
-        'Hold E for five seconds to recover each of ten key fragments. Key signals appear every three minutes.';
+        'Hold E for five seconds to recover each of ten key fragments. Key signals appear every three minutes. Aim and throw the unlocked crucifix at the revealed killer.';
 
 
 // CRUCIFIX v0.7.0 — collection progress and key signal countdown
 $('objectiveText').insertAdjacentHTML('afterend',
-    '<div id="keySignal" hidden style="margin-top:9px;color:#e3b576;font-size:10px;font-weight:600;letter-spacing:.3px"></div>');
+    '<div id="keySignal" hidden style="margin-top:9px;color:#e3b576;font-size:10px;font-weight:600;letter-spacing:.3px"></div>'+
+    '<div id="huntSignal" hidden style="margin-top:9px;color:#f37877;font-size:10px;font-weight:700;letter-spacing:.3px"></div>');
 function updateKeyHud(p){
     const active=state?.phase==='playing'&&state.role==='survivor'&&p?.alive;
     const signal=$('keySignal'),hint=state?.keyHint;
@@ -1213,6 +1270,9 @@ function updateKeyHud(p){
             signal.textContent='NEXT SIGNAL · '+Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');
         }else signal.textContent='NO MORE SIGNALS';
     }
+    const hunt=$('huntSignal'),tracking=state?.huntHint;
+    hunt.hidden=state?.phase!=='playing'||state.role!=='killer'||!p?.alive||!(tracking?.seconds>0);
+    if(!hunt.hidden)hunt.textContent='HUNT SIGNAL · '+Math.ceil(tracking.seconds)+'s';
     const progress=state?.collection;
     if(active&&progress&&held('e')&&!p.moving){
         const left=Math.max(0,progress.required-progress.elapsed);
@@ -1224,3 +1284,9 @@ function updateKeyHud(p){
     }
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cleanInput()});
+
+
+// CRUCIFIX v0.8.0 — control labels
+const balanceControls=document.querySelector('.controls div');
+if(balanceControls)balanceControls.innerHTML=
+    '<kbd>WASD</kbd> Move <kbd>SHIFT</kbd> Sprint <kbd>HOLD E</kbd> Collect <kbd>CLICK</kbd> Attack / throw <kbd>RIGHT CLICK</kbd> Dash';
