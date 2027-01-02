@@ -9,7 +9,8 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const mix=(a,b,t)=>a+(b-a)*t;
 const angleMix=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t;
 function resetMotion(){prediction=null;tracks.clear();lastSnapshot=0;pendingDash=false;hudKeys=-1;lastLobby=''}
-function walkPosition(p,dx,dy){const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/9));for(let n=0;n<steps;n++){if(G.free(p.x+dx/steps,p.y))p.x+=dx/steps;if(G.free(p.x,p.y+dy/steps))p.y+=dy/steps}}
+function worldLOS(a,b,ignore=null){return G.los(a,b,state?.doors,ignore)}
+function walkPosition(p,dx,dy){const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/9));for(let n=0;n<steps;n++){if(G.free(p.x+dx/steps,p.y,14,state?.doors))p.x+=dx/steps;if(G.free(p.x,p.y+dy/steps,14,state?.doors))p.y+=dy/steps}}
 function sampleTrack(t,now){const f=clamp((now-t.at)/t.span,0,1);return {x:mix(t.from.x,t.to.x,f),y:mix(t.from.y,t.to.y,f),angle:angleMix(t.from.angle,t.to.angle,f)}}
 function startPrediction(p,now){prediction={id:p.id,x:p.x,y:p.y,angle:p.angle,stamina:p.stamina??100,health:p.health??G.SURVIVOR_HEALTH,protectedFor:p.protectedFor||0,dashCd:p.dashCd||0,dashTime:p.dashTime||0,dashRecover:p.dashRecover||0,dashAngle:p.dashAngle??p.angle,exhausted:!!p.exhausted,moving:false,fixX:0,fixY:0,lastMove:now,history:[]}}
 function acceptSnapshot(next,rtt=0){
@@ -25,7 +26,8 @@ function acceptSnapshot(next,rtt=0){
  }
  const p=me();
  if(!p?.alive){prediction=null;lastSnapshot=now;return}
- if(!prediction||prediction.id!==p.id||!lastSnapshot||now-lastSnapshot>800){startPrediction(p,now)}
+ if(!prediction||prediction.id!==p.id||!lastSnapshot||now-lastSnapshot>800||
+    (next.doors&&!G.free(prediction.x,prediction.y,14,next.doors))){startPrediction(p,now)}
  else{
   // Compare the authoritative snapshot with our predicted position at the
   // estimated simulation time, not with the position drawn ahead of the server.
@@ -127,7 +129,7 @@ function updateHud(){if(!state||state.phase==='lobby')return;const raw=me(),p=ra
 if(hudKeys!==state.found){hudKeys=state.found;$('keyIcons').innerHTML=Array.from({length:G.PARTS},(_,i)=>'<b class="'+(i<state.found?'found':'')+'">◆</b>').join('')+'<span>'+state.found+'/'+G.PARTS+'</span>';}
 $('objectiveText').textContent=state.crucifix.flight?'Crucifix in flight':state.crucifix.holder?'Crucifix claimed':state.crucifix.available?'Crucifix ready to recover':state.found===G.PARTS?'Crucifix expended':'Find the key fragments';updateHealthStatus(p,r);$('stamina').style.width=(p?.stamina||0)+'%';show('dashMeter',r==='killer');$('dashText').textContent=!state.revealed?'DASH LOCKED':p?.dashTime>0?'DASHING':p?.dashRecover>0?'RECOVERING':p?.dashCd>0?'DASH '+p.dashCd.toFixed(1)+'s':'DASH READY · RMB';$('dashBar').style.width=state.revealed?100*clamp(1-(p?.dashCd||0)/G.DASH_COOLDOWN,0,1)+'%':'0%';$('mission').textContent=r==='killer'?state.revealed?'Right-click to dash. Swing after recovery.':'Blend in. Your first elimination reveals you.':p?.crucifix?'Aim and left-click / SPACE to throw the crucifix.':'Find the fragments. Stay alive.';
 const ev=state.events.map(e=>e.id).join(',');if(ev!==eventVersion){eventVersion=ev;$('feed').innerHTML=state.events.slice(0,4).map(e=>'<div class="event '+esc(e.type)+'">'+esc(e.text)+'</div>').join('')}
-let prompt='';if(p?.alive&&r==='survivor'){if(state.keys.some(k=>G.dist(p,k)<55&&G.los(p,k)))prompt='HOLD E · Collect fragment (5s)';if(state.crucifix.available&&G.dist(p,state.crucifix)<65&&G.los(p,state.crucifix))prompt='E · Take the crucifix';if(p.crucifix)prompt=state.revealed?'AIM + CLICK / SPACE · Throw crucifix':'Crucifix ready · wait for killer reveal'}$('prompt').textContent=prompt;updateKeyHud(p);
+let prompt='';if(p?.alive&&r==='survivor'){if(state.keys.some(k=>G.dist(p,k)<55&&worldLOS(p,k)))prompt='HOLD E · Collect fragment (5s)';if(state.crucifix.available&&G.dist(p,state.crucifix)<65&&worldLOS(p,state.crucifix))prompt='E · Take the crucifix';if(p.crucifix)prompt=state.revealed?'AIM + CLICK / SPACE · Throw crucifix':'Crucifix ready · wait for killer reveal'}$('prompt').textContent=prompt;updateKeyHud(p);updateDoorHud(p);
 if(state.phase==='ended'){show('result');$('resultTitle').textContent=state.winner==='killer'?'The killer wins':'The survivors win';$('resultReason').textContent=state.reason;$('again').textContent=mode==='online'&&state.host!==playerId?'Return to menu':'Play again'}
 }
 // Original in-engine graphics: hand-drawn game silhouettes and a tiled abbey.
@@ -194,6 +196,35 @@ function drawMapBackground(c){
     const limit=Math.max(MAP_CHUNK_LIMIT,(x1-x0+1)*(y1-y0+1)+4);
     while(mapChunks.size>limit)mapChunks.delete(mapChunks.keys().next().value);
 }
+// Dynamic door panels are drawn over cached map chunks; no map-cache rebuilds.
+function drawDoors(c){
+    if(!state?.doors||!G.doorDefs)return;
+    const reach=state.doorAction?.id;
+    for(const d of G.doorDefs){
+        if(d.x+d.w/2<cam.x||d.y+d.h/2<cam.y||
+           d.x-d.w/2>cam.x+cam.w/cam.z||d.y-d.h/2>cam.y+cam.h/cam.z)continue;
+        c.save();c.translate(d.x,d.y);if(d.axis==='h')c.rotate(Math.PI/2);
+        // Stone jambs and brass threshold identify open doorways.
+        c.fillStyle='#565049';c.fillRect(-10,-65,20,7);c.fillRect(-10,58,20,7);
+        c.strokeStyle='#b48e66';c.lineWidth=1.5;
+        if(state.doors[d.id]){
+            c.fillStyle='#2e1c19';c.fillRect(-6,-64,12,128);
+            c.fillStyle='#654739';c.fillRect(-4,-61,8,122);
+            c.strokeStyle='#92705a';c.beginPath();
+            for(let y=-52;y<60;y+=16){c.moveTo(-4,y);c.lineTo(4,y)}c.stroke();
+            c.fillStyle='#d5b078';c.fillRect(-3,-8,6,16);
+            c.strokeStyle='#9a7858';c.strokeRect(-6,-63,12,126);
+        }else{
+            c.fillStyle='#70503b';c.fillRect(-6,-64,12,10);c.fillRect(-6,54,12,10);
+            c.strokeStyle='#8c6a4b70';c.beginPath();c.moveTo(0,-54);c.lineTo(0,54);c.stroke();
+        }
+        if(reach===d.id&&state.phase==='playing'&&me()?.alive){
+            c.strokeStyle=state.doorAction.blocked?'#c16b57':'#e6bb7c';
+            c.lineWidth=2;c.strokeRect(-10,-65,20,130);
+        }
+        c.restore();
+    }
+}
 function drawPlayer(c,p,view,time){if(!p.alive)return;const killer=state.revealed&&p.killer;const isMe=p.id===playerId;const walk=p.moving?Math.sin(time*12+p.id.length)*4:0;c.save();c.translate(p.x,p.y);
 if(state.phase==='playing'&&p.protectedFor>0){
     c.save();c.strokeStyle='#9ce4db';c.globalAlpha=.72+.23*Math.sin(time*8);
@@ -233,7 +264,7 @@ function visibleKillerMist(p,v){
     const x=(p.x-cam.x)*cam.z,y=(p.y-cam.y)*cam.z,r=KILLER_MIST_RADIUS*cam.z*1.08;
     if(x<-r||y<-r||x>cam.w+r||y>cam.h+r)return false;
     // The mist is a warning in the visible arena, not a wallhack.
-    return p.id===v.id||G.los(v,p);
+    return p.id===v.id||worldLOS(v,p);
 }
 function drawKillerMist(p,time){
     const x=(p.x-cam.x)*cam.z,y=(p.y-cam.y)*cam.z;
@@ -244,16 +275,16 @@ function drawKillerMist(p,time){
     ctx.drawImage(getKillerMistTexture(),-radius,-radius,radius*2,radius*2);
     ctx.restore();
 }
-function render(time){if(!state||$('game').hidden)return;const v=viewer();if(!v)return;const rect=canvas.getBoundingClientRect();let w=rect.width,h=rect.height,dpr=Math.min(devicePixelRatio||1,1.5);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#101014';ctx.fillRect(0,0,w,h);const z=Math.max(.65,Math.min(1.13,w/900));cam={w,h,z,x:Math.max(0,Math.min(G.W-w/z,v.x-w/(2*z))),y:Math.max(0,Math.min(G.H-h/z,v.y-h/(2*z)))};ctx.save();ctx.scale(z,z);ctx.translate(-cam.x,-cam.y);drawMapBackground(ctx);const a=G.altar;if(!state.crucifix.available&&state.found<G.PARTS){ctx.fillStyle='#8c7068';ctx.fillRect(a.x-6,a.y-4,12,10);ctx.strokeStyle='#b2957b';ctx.beginPath();ctx.arc(a.x,a.y-4,4,Math.PI,0);ctx.stroke()}
-for(const k of state.keys){if(G.dist(v,k)>420||!G.los(v,k))continue;ctx.save();ctx.translate(k.x,k.y);ctx.rotate(time*.7);ctx.shadowColor='#e1b076';ctx.shadowBlur=14;ctx.fillStyle='#edbd7c';ctx.beginPath();ctx.moveTo(0,-11);ctx.lineTo(9,0);ctx.lineTo(0,11);ctx.lineTo(-9,0);ctx.closePath();ctx.fill();ctx.restore()}
-if(state.crucifix.available&&G.dist(v,state.crucifix)<475&&G.los(v,state.crucifix))relic(ctx,state.crucifix.x,state.crucifix.y,1.15);
+function render(time){if(!state||$('game').hidden)return;const v=viewer();if(!v)return;const rect=canvas.getBoundingClientRect();let w=rect.width,h=rect.height,dpr=Math.min(devicePixelRatio||1,1.5);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#101014';ctx.fillRect(0,0,w,h);const z=Math.max(.65,Math.min(1.13,w/900));cam={w,h,z,x:Math.max(0,Math.min(G.W-w/z,v.x-w/(2*z))),y:Math.max(0,Math.min(G.H-h/z,v.y-h/(2*z)))};ctx.save();ctx.scale(z,z);ctx.translate(-cam.x,-cam.y);drawMapBackground(ctx);drawDoors(ctx);const a=G.altar;if(!state.crucifix.available&&state.found<G.PARTS){ctx.fillStyle='#8c7068';ctx.fillRect(a.x-6,a.y-4,12,10);ctx.strokeStyle='#b2957b';ctx.beginPath();ctx.arc(a.x,a.y-4,4,Math.PI,0);ctx.stroke()}
+for(const k of state.keys){if(G.dist(v,k)>420||!worldLOS(v,k))continue;ctx.save();ctx.translate(k.x,k.y);ctx.rotate(time*.7);ctx.shadowColor='#e1b076';ctx.shadowBlur=14;ctx.fillStyle='#edbd7c';ctx.beginPath();ctx.moveTo(0,-11);ctx.lineTo(9,0);ctx.lineTo(0,11);ctx.lineTo(-9,0);ctx.closePath();ctx.fill();ctx.restore()}
+if(state.crucifix.available&&G.dist(v,state.crucifix)<475&&worldLOS(v,state.crucifix))relic(ctx,state.crucifix.x,state.crucifix.y,1.15);
 drawThrownCrucifix(v,time);
-for(const d of state.dead){if(G.dist(v,d)>415||!G.los(v,d))continue;ctx.strokeStyle='#927a7b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(d.x-7,d.y-7);ctx.lineTo(d.x+7,d.y+7);ctx.moveTo(d.x+7,d.y-7);ctx.lineTo(d.x-7,d.y+7);ctx.stroke()}
+for(const d of state.dead){if(G.dist(v,d)>415||!worldLOS(v,d))continue;ctx.strokeStyle='#927a7b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(d.x-7,d.y-7);ctx.lineTo(d.x+7,d.y+7);ctx.moveTo(d.x+7,d.y-7);ctx.lineTo(d.x-7,d.y+7);ctx.stroke()}
 let mistOrigin=null;
 for(const raw of state.players){
     const p=visualPlayer(raw,time*1000),mist=visibleKillerMist(p,v);
     if(mist)mistOrigin=p;
-    if(p.id===v.id||mist||(G.dist(v,p)<390&&G.los(v,p)))drawPlayer(ctx,p,v,time);
+    if(p.id===v.id||mist||(G.dist(v,p)<390&&worldLOS(v,p)))drawPlayer(ctx,p,v,time);
 }
 ctx.restore();const vx=(v.x-cam.x)*z,vy=(v.y-cam.y)*z;let grad=ctx.createRadialGradient(vx,vy,85*z,vx,vy,430*z);grad.addColorStop(0,'#08070a00');grad.addColorStop(.55,'#08070a14');grad.addColorStop(1,'#08070ad8');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);if(mistOrigin)drawKillerMist(mistOrigin,time);drawMinimap(v);drawKeyGuide(v,time);drawHuntGuide(v)}
 function visibleKeyHints(){
@@ -267,6 +298,12 @@ function visibleHuntHints(){
 function drawMinimap(v){
     prepareMap();const s=map.width/G.C;
     mc.drawImage(cachedMap,0,0);
+    if(state?.doors&&G.doorDefs)for(const d of G.doorDefs){
+        if(!state.doors[d.id])continue;
+        mc.strokeStyle='#ba8c63';mc.lineWidth=1.2;mc.beginPath();
+        mc.moveTo((d.x-(d.axis==='h'?d.w/2:0))/G.T*s,(d.y-(d.axis==='v'?d.h/2:0))/G.T*s);
+        mc.lineTo((d.x+(d.axis==='h'?d.w/2:0))/G.T*s,(d.y+(d.axis==='v'?d.h/2:0))/G.T*s);mc.stroke();
+    }
     for(const k of visibleKeyHints()){
         const x=k.x/G.T*s,y=k.y/G.T*s;
         mc.fillStyle='#ffcb63';mc.strokeStyle='#241714';mc.lineWidth=1;
@@ -302,7 +339,7 @@ function drawKeyGuide(v,time){
 }
 function drawThrownCrucifix(v,time){
     const c=state.crucifix,f=c.flight;
-    if(!f||G.dist(v,c)>500||!G.los(v,c))return;
+    if(!f||G.dist(v,c)>500||!worldLOS(v,c))return;
     ctx.save();ctx.strokeStyle='#efc78088';ctx.lineWidth=4;ctx.lineCap='round';
     ctx.beginPath();ctx.moveTo(c.x-Math.cos(f.angle)*25,c.y-Math.sin(f.angle)*25);
     ctx.lineTo(c.x,c.y);ctx.stroke();
@@ -1313,7 +1350,7 @@ if (mapRules[1])
     mapRules[1].textContent = 'Survive the first hit with three seconds of protection and a brief speed boost. The revealed killer emits red mist and runs longer. Each kill reveals survivors for six seconds; in the final five minutes, the killer also tracks survivors for five seconds every thirty seconds.';
 if (mapRules[2])
     mapRules[2].textContent =
-        'Hold E for five seconds to recover each of ten key fragments. Key signals appear every three minutes. Aim and throw the unlocked crucifix at the revealed killer.';
+        'Hold E for one second to open or close doors, or five seconds to recover each of ten key fragments. Key signals appear every three minutes. Aim and throw the unlocked crucifix at the revealed killer.';
 
 
 // CRUCIFIX v0.7.0 — collection progress and key signal countdown
@@ -1348,13 +1385,30 @@ function updateKeyHud(p){
             '<div style="height:100%;width:'+percent+'%;background:#e8bc79"></div></div>';
     }
 }
+function updateDoorHud(p){
+    const action=state?.doorAction;
+    if(state?.phase!=='playing'||!p?.alive||!action)return;
+    if(action.latched&&held('e')){
+        $('prompt').textContent='DOOR '+(action.closed?'CLOSED':'OPEN')+' · Release E';return;
+    }
+    if(action.blocked){$('prompt').textContent='DOOR BLOCKED · Clear the doorway';return}
+    const verb=action.closed?'Open':'Close';
+    if(held('e')&&!p.moving){
+        const left=Math.max(0,action.required-action.elapsed);
+        const percent=Math.round(clamp(action.elapsed/action.required,0,1)*100);
+        $('prompt').innerHTML=
+            '<div style="text-align:center">'+(action.closed?'OPENING':'CLOSING')+' DOOR · '+left.toFixed(1)+'s</div>'+
+            '<div role="progressbar" aria-label="'+verb+' door" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100" style="height:5px;width:180px;background:#51403b;border-radius:4px;overflow:hidden;margin-top:8px">'+
+            '<div style="height:100%;width:'+percent+'%;background:#c9a477"></div></div>';
+    }else $('prompt').textContent='HOLD E · '+verb+' door (1s)';
+}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cleanInput()});
 
 
 // CRUCIFIX v0.8.0 — control labels
 const balanceControls=document.querySelector('.controls div');
 if(balanceControls)balanceControls.innerHTML=
-    '<kbd>WASD</kbd> Move <kbd>SHIFT</kbd> Sprint <kbd>HOLD E</kbd> Collect <kbd>CLICK</kbd> Attack / throw <kbd>RIGHT CLICK</kbd> Dash';
+    '<kbd>WASD</kbd> Move <kbd>SHIFT</kbd> Sprint <kbd>HOLD E</kbd> Collect / Doors <kbd>CLICK</kbd> Attack / throw <kbd>RIGHT CLICK</kbd> Dash';
 
 // CRUCIFIX v0.9.1 — original procedural game audio (no external sound files).
 const SFX_CONTEXT=window.AudioContext||window.webkitAudioContext;
@@ -1440,6 +1494,15 @@ function sfxCue(name,level=1,pan=0){
     const t=(type,a,b,d,amp,delay=0)=>sfxTone(type,a,b,d,v(amp),pan,delay);
     const h=(type,a,b,d,amp,delay=0,q=.65)=>sfxHiss(type,a,b,d,v(amp),pan,delay,q);
     switch(name){
+    case 'doorOpen':
+        h('bandpass',980,440,.30,.23,0,2.4);
+        t('triangle',190,105,.24,.055,.025);
+        h('highpass',2100,700,.075,.16,.25);break;
+    case 'doorClose':
+        h('bandpass',520,970,.21,.18,0,2);
+        h('lowpass',720,100,.19,.38,.16);
+        t('sine',87,44,.16,.14,.16);
+        h('highpass',1800,800,.065,.13,.23);break;
     case 'step':
         h('bandpass',380+Math.random()*220,130,.10,.26,0,.8);
         t('sine',85+Math.random()*18,48,.065,.065);break;
@@ -1505,7 +1568,7 @@ function sfxSpatial(p,v,max=390){
     if(!p||!v)return null;
     if(p.id===v.id)return {level:1,pan:0};
     const d=G.dist(p,v);
-    if(d>=max||!G.los(v,p))return null;
+    if(d>=max||!worldLOS(v,p))return null;
     return {level:.68*Math.pow(1-d/max,.72),pan:clamp((p.x-v.x)/(max*.65),-1,1)};
 }
 function sfxAt(name,p,v,max=390,scale=1){
@@ -1530,6 +1593,18 @@ function sfxTransitions(prev,next,v){
           next.huntHint.periodicSeconds>prev.huntHint.periodicSeconds+.25))||
          (next.huntHint.killSeconds>0&&(!(prev.huntHint?.killSeconds>0)||
           next.huntHint.killSeconds>prev.huntHint.killSeconds+.25))))sfxCue('hunt',.75);
+    // A closing door still makes sound on either side of its own panel;
+    // other walls/doors occlude it. No sound is emitted by incomplete holds.
+    if(v&&Array.isArray(prev.doors)&&Array.isArray(next.doors)&&G.doorDefs){
+        for(const d of G.doorDefs){
+            if(prev.doors[d.id]===next.doors[d.id])continue;
+            const source=G.doorPoint(v,d),distance=G.dist(source,v),range=340;
+            if(distance>=range||!G.los(v,source,next.doors,d.id))continue;
+            const level=.9*Math.pow(1-distance/range,.75);
+            const pan=clamp((source.x-v.x)/(range*.65),-1,1);
+            sfxCue(next.doors[d.id]?'doorClose':'doorOpen',level,pan);
+        }
+    }
     for(const p of next.players){
         const old=prev.players.find(q=>q.id===p.id);
         if(!old||!p.alive)continue;
