@@ -1310,7 +1310,7 @@ updateHud = function() {
 };
 const mapRules = document.querySelectorAll('.rules article p');
 if (mapRules[1])
-    mapRules[1].textContent = 'Survive the first hit with three seconds of protection and a brief speed boost. The revealed killer emits red mist, runs longer, and tracks survivors for six seconds after each kill.';
+    mapRules[1].textContent = 'Survive the first hit with three seconds of protection and a brief speed boost. The revealed killer emits red mist and runs longer. Each kill reveals survivors for six seconds; in the final five minutes, the killer also tracks survivors for five seconds every thirty seconds.';
 if (mapRules[2])
     mapRules[2].textContent =
         'Hold E for five seconds to recover each of ten key fragments. Key signals appear every three minutes. Aim and throw the unlocked crucifix at the revealed killer.';
@@ -1333,7 +1333,11 @@ function updateKeyHud(p){
     }
     const hunt=$('huntSignal'),tracking=state?.huntHint;
     hunt.hidden=state?.phase!=='playing'||state.role!=='killer'||!p?.alive||!(tracking?.seconds>0);
-    if(!hunt.hidden)hunt.textContent='HUNT SIGNAL · '+Math.ceil(tracking.seconds)+'s';
+    if(!hunt.hidden){
+        const periodic=tracking.periodicSeconds>0;
+        hunt.textContent=(periodic?'FINAL HUNT · ':'HUNT SIGNAL · ')+
+            Math.ceil(periodic?tracking.periodicSeconds:tracking.seconds)+'s';
+    }
     const progress=state?.collection;
     if(active&&progress&&held('e')&&!p.moving){
         const left=Math.max(0,progress.required-progress.elapsed);
@@ -1521,7 +1525,11 @@ function sfxTransitions(prev,next,v){
     // Only the role receiving a private signal hears its associated cue.
     if(after?.alive&&next.role==='survivor'&&next.keyHint?.seconds>0&&!(prev.keyHint?.seconds>0))sfxCue('signal',.72);
     if(after?.alive&&next.role==='killer'&&next.huntHint?.seconds>0&&
-        (!(prev.huntHint?.seconds>0)||next.huntHint.seconds>prev.huntHint.seconds+.25))sfxCue('hunt',.75);
+        (!(prev.huntHint?.seconds>0)||next.huntHint.seconds>prev.huntHint.seconds+.25||
+         (next.huntHint.periodicSeconds>0&&(!(prev.huntHint?.periodicSeconds>0)||
+          next.huntHint.periodicSeconds>prev.huntHint.periodicSeconds+.25))||
+         (next.huntHint.killSeconds>0&&(!(prev.huntHint?.killSeconds>0)||
+          next.huntHint.killSeconds>prev.huntHint.killSeconds+.25))))sfxCue('hunt',.75);
     for(const p of next.players){
         const old=prev.players.find(q=>q.id===p.id);
         if(!old||!p.alive)continue;

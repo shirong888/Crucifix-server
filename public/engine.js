@@ -1,12 +1,13 @@
 (function(root,factory){const v=factory();if(typeof module!=='undefined'&&module.exports)module.exports=v;else root.Game=v;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-// CRUCIFIX v0.9.0 — red mist and survivor escape balance.
+// CRUCIFIX v0.10.0 — final five-minute hunt pulses.
 const T=64,C=75,R=48,W=T*C,H=T*R,DURATION=720,PARTS=10,MAX=10;
 const COLLECT_TIME=5,HINT_INTERVAL=180,HINT_DURATION=20;
 const WALK_SPEED=151,SURVIVOR_SPRINT=245,KILLER_SPRINT=205;
 const SURVIVOR_DRAIN=20,KILLER_DRAIN=12,STAMINA_REGEN=17,EXHAUSTION_RESET=25;
 const DASH_COOLDOWN=6,DASH_DURATION=.23,DASH_SPEED=560,DASH_RECOVERY=.32;
-const HUNT_DURATION=6,THROW_SPEED=440,THROW_RANGE=480,THROW_HIT_RADIUS=21;
+const HUNT_DURATION=6,FINAL_HUNT_WINDOW=300,FINAL_HUNT_INTERVAL=30,FINAL_HUNT_DURATION=5;
+const THROW_SPEED=440,THROW_RANGE=480,THROW_HIT_RADIUS=21;
 const SURVIVOR_HEALTH=2,HIT_PROTECTION=3;
 const SCYTHE_RANGE=65,SCYTHE_COOLDOWN=2,INJURY_BOOST_DURATION=2,INJURY_BOOST_MULTIPLIER=1.25,INJURY_STAMINA=40;
 const grid=Array.from({length:R},(_,y)=>Array.from({length:C},(_,x)=>+(x===0||y===0||x===C-1||y===R-1)));
@@ -160,10 +161,26 @@ function keySignal(g,p,remaining){
     };
 }
 function hunterSignal(g,p){
-    if(g.phase!=='playing'||!p?.alive||!p.killer||g.huntUntil===null||
-        !(g.remaining>g.huntUntil))return null;
+    if(g.phase!=='playing'||!p?.alive||!p.killer||g.remaining<=0)return null;
+    // The existing post-elimination signal remains independent.
+    const killSeconds=g.huntUntil===null?0:
+        clamp(g.remaining-g.huntUntil,0,HUNT_DURATION);
+    let periodicSeconds=0;
+    // Use the authoritative countdown: first pulse at 5:00, last at 0:30.
+    // No additional timers, messages, or persistent state are required.
+    if(g.remaining<=FINAL_HUNT_WINDOW+1e-8){
+        const elapsed=Math.max(0,FINAL_HUNT_WINDOW-g.remaining);
+        const pulse=Math.floor((elapsed+1e-8)/FINAL_HUNT_INTERVAL);
+        if(pulse*FINAL_HUNT_INTERVAL<FINAL_HUNT_WINDOW){
+            const age=Math.max(0,elapsed-pulse*FINAL_HUNT_INTERVAL);
+            const left=FINAL_HUNT_DURATION-age;
+            if(left>1e-8)periodicSeconds=Math.min(left,g.remaining);
+        }
+    }
+    const seconds=Math.max(killSeconds,periodicSeconds);
+    if(seconds<=1e-8)return null;
     return {
-        seconds:Math.min(HUNT_DURATION,g.remaining-g.huntUntil),
+        seconds,killSeconds,periodicSeconds,
         sites:g.players.filter(q=>q.alive&&!q.killer).map(q=>({id:q.id,x:q.x,y:q.y}))
     };
 }
