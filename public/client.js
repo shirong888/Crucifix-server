@@ -342,6 +342,7 @@ function frame(now){
   G.setInput(local.players.find(p=>p.id===playerId),readInput(),++seq);G.tick(local,dt);state=G.snapshot(local,playerId);
   if(now-lastHud>=100||state.phase==='ended'){lastHud=now;updateHud()}
  }else if(mode==='online'&&state?.phase==='playing')predictFrame(dt,now);
+ try{sfxTick(now)}catch(_){sfxReset(true)}
  // No animation or canvas work while the menu or a background tab is hidden.
  if(!document.hidden)render(now/1000);requestAnimationFrame(frame)
 }
@@ -1350,3 +1351,255 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)cleanInput(
 const balanceControls=document.querySelector('.controls div');
 if(balanceControls)balanceControls.innerHTML=
     '<kbd>WASD</kbd> Move <kbd>SHIFT</kbd> Sprint <kbd>HOLD E</kbd> Collect <kbd>CLICK</kbd> Attack / throw <kbd>RIGHT CLICK</kbd> Dash';
+
+// CRUCIFIX v0.9.1 — original procedural game audio (no external sound files).
+const SFX_CONTEXT=window.AudioContext||window.webkitAudioContext;
+let sfxEnabled=true;
+try{sfxEnabled=localStorage.getItem('crucifix.sfx')!=='off'}catch(_){}
+let sfxCtx=null,sfxMaster=null,sfxNoise=null,sfxAmbient=null,sfxLast=null;
+let sfxResuming=false,sfxDangerAt=0;
+const sfxSources=new Set(),sfxSteps=new Map();
+$('connection').insertAdjacentHTML('afterend',
+    '<button id="sfxToggle" class="quiet" type="button" aria-label="Toggle game sound" aria-pressed="true" title="Game effects and ambience (voice chat unaffected)">Sound on</button>');
+function sfxLabel(){
+    const b=$('sfxToggle');
+    b.disabled=!SFX_CONTEXT;
+    b.textContent=!SFX_CONTEXT?'Sound unavailable':sfxEnabled?'Sound on':'Sound off';
+    b.setAttribute?.('aria-pressed',String(!!SFX_CONTEXT&&sfxEnabled));
+}
+function sfxMasterGain(){
+    if(!sfxCtx||!sfxMaster)return;
+    const gain=sfxEnabled&&!document.hidden?0.68:0;
+    sfxMaster.gain.cancelScheduledValues(sfxCtx.currentTime);
+    sfxMaster.gain.setValueAtTime(gain,sfxCtx.currentTime);
+}
+function sfxUnlock(){
+    if(!sfxEnabled||!SFX_CONTEXT)return;
+    try{
+        if(!sfxCtx||sfxCtx.state==='closed'){
+            sfxCtx=new SFX_CONTEXT();sfxMaster=sfxCtx.createGain();
+            const limiter=sfxCtx.createDynamicsCompressor();
+            limiter.threshold.value=-16;limiter.knee.value=18;
+            limiter.ratio.value=5;limiter.attack.value=.006;limiter.release.value=.15;
+            sfxMaster.connect(limiter);limiter.connect(sfxCtx.destination);
+            sfxMasterGain();
+            sfxNoise=sfxCtx.createBuffer(1,Math.ceil(sfxCtx.sampleRate*3),sfxCtx.sampleRate);
+            const data=sfxNoise.getChannelData(0);
+            for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
+        }
+        if(sfxCtx.state!=='running'&&sfxCtx.state!=='closed'&&!sfxResuming){
+            sfxResuming=true;
+            Promise.resolve(sfxCtx.resume()).catch(()=>{}).finally(()=>{sfxResuming=false});
+        }
+    }catch(_){/* Audio is optional; never interrupt gameplay. */}
+}
+function sfxReady(){return !!(sfxEnabled&&!document.hidden&&sfxCtx?.state==='running'&&sfxMaster&&sfxNoise)}
+function sfxConnect(source,filter,volume,duration,pan,delay=0){
+    const c=sfxCtx,t=c.currentTime+Math.max(0,delay),gain=c.createGain();
+    let panner=null;
+    gain.gain.setValueAtTime(.0001,t);
+    gain.gain.linearRampToValueAtTime(Math.max(.0002,volume),t+Math.min(.018,duration*.18));
+    gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
+    if(filter){source.connect(filter);filter.connect(gain)}else source.connect(gain);
+    if(c.createStereoPanner){
+        panner=c.createStereoPanner();panner.pan.value=clamp(pan,-1,1);
+        gain.connect(panner);panner.connect(sfxMaster);
+    }else gain.connect(sfxMaster);
+    sfxSources.add(source);
+    source.onended=()=>{
+        sfxSources.delete(source);
+        for(const n of [source,filter,gain,panner])try{n?.disconnect()}catch(_){}
+    };
+    return t;
+}
+function sfxTone(type,from,to,duration,volume,pan=0,delay=0){
+    if(!sfxReady()||volume<.001||sfxSources.size>=48)return;
+    const c=sfxCtx,osc=c.createOscillator(),t=c.currentTime+Math.max(0,delay);
+    osc.type=type;osc.frequency.setValueAtTime(Math.max(20,from),t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20,to),t+duration);
+    const start=sfxConnect(osc,null,volume,duration,pan,delay);
+    osc.start(start);osc.stop(start+duration+.01);
+}
+function sfxHiss(type,from,to,duration,volume,pan=0,delay=0,q=.65){
+    if(!sfxReady()||volume<.001||sfxSources.size>=48)return;
+    const c=sfxCtx,source=c.createBufferSource(),filter=c.createBiquadFilter();
+    source.buffer=sfxNoise;filter.type=type;filter.Q.value=q;
+    const t=c.currentTime+Math.max(0,delay);
+    filter.frequency.setValueAtTime(Math.max(30,from),t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(30,to),t+duration);
+    const start=sfxConnect(source,filter,volume,duration,pan,delay);
+    source.start(start,Math.random()*Math.max(0,sfxNoise.duration-duration-.03),duration+.01);
+}
+function sfxCue(name,level=1,pan=0){
+    if(!sfxReady())return;
+    const v=n=>n*clamp(level,0,1.3);
+    const t=(type,a,b,d,amp,delay=0)=>sfxTone(type,a,b,d,v(amp),pan,delay);
+    const h=(type,a,b,d,amp,delay=0,q=.65)=>sfxHiss(type,a,b,d,v(amp),pan,delay,q);
+    switch(name){
+    case 'step':
+        h('bandpass',380+Math.random()*220,130,.10,.26,0,.8);
+        t('sine',85+Math.random()*18,48,.065,.065);break;
+    case 'swing':
+        h('bandpass',680,2400,.19,.36,0,1.1);h('highpass',2000,1100,.11,.14,.035);break;
+    case 'dash':
+        h('bandpass',300,1700,.23,.28,0,.9);h('lowpass',900,170,.28,.21,.03);break;
+    case 'hurt':
+        h('lowpass',950,150,.22,.38);t('triangle',110,46,.24,.17);break;
+    case 'eliminated':
+        h('lowpass',470,90,.52,.35);t('sine',100,36,.57,.21);break;
+    case 'reveal':
+        h('bandpass',210,750,.85,.29,0,1.2);t('triangle',120,43,.70,.18);break;
+    case 'key':
+        t('triangle',810,540,.15,.13);t('sine',1280,950,.24,.11,.06);break;
+    case 'unlock':
+        t('triangle',620,245,.52,.16);h('bandpass',1400,450,.42,.24,.08,1.0);break;
+    case 'pickup':
+        h('highpass',1600,500,.13,.20);t('triangle',720,360,.22,.14);break;
+    case 'throw':
+        h('bandpass',500,2400,.23,.35,0,1.1);t('sine',340,125,.20,.10);break;
+    case 'land':
+        h('bandpass',1200,290,.17,.27);t('triangle',660,165,.23,.12);break;
+    case 'signal':
+        t('sine',790,470,.18,.13);t('sine',790,470,.18,.10,.24);break;
+    case 'hunt':
+        t('triangle',150,62,.25,.16);t('sine',180,72,.25,.12,.31);break;
+    case 'danger':
+        t('sine',82,42,.13,.11);t('sine',70,39,.14,.10,.19);break;
+    case 'warning':
+        t('triangle',370,185,.26,.13);h('lowpass',450,110,.25,.13);break;
+    case 'tick':
+        t('sine',420,310,.09,.11);break;
+    case 'start':
+        h('lowpass',350,120,.72,.24);t('sine',89,41,.59,.13);break;
+    case 'win':
+        t('sine',720,305,.60,.14);h('bandpass',1600,650,.48,.15,.08,1.4);break;
+    case 'loss':
+        h('lowpass',500,80,.72,.30);t('triangle',105,36,.85,.16);break;
+    }
+}
+function sfxStopAmbient(){
+    if(!sfxAmbient)return;
+    const a=sfxAmbient;sfxAmbient=null;
+    try{a.source.stop()}catch(_){}
+    for(const n of [a.source,a.filter,a.gain])try{n.disconnect()}catch(_){}
+}
+function sfxStartAmbient(){
+    if(!sfxReady()||sfxAmbient)return;
+    const c=sfxCtx,source=c.createBufferSource(),filter=c.createBiquadFilter(),gain=c.createGain();
+    source.buffer=sfxNoise;source.loop=true;filter.type='lowpass';filter.frequency.value=310;filter.Q.value=.75;
+    gain.gain.setValueAtTime(0,c.currentTime);gain.gain.setTargetAtTime(.11,c.currentTime,.5);
+    source.connect(filter);filter.connect(gain);gain.connect(sfxMaster);
+    source.start();sfxAmbient={source,filter,gain};
+}
+function sfxReset(stopAll=false){
+    sfxLast=null;sfxSteps.clear();sfxDangerAt=0;sfxStopAmbient();
+    if(stopAll){
+        for(const source of sfxSources)try{source.stop()}catch(_){}
+    }
+}
+function sfxSpatial(p,v,max=390){
+    if(!p||!v)return null;
+    if(p.id===v.id)return {level:1,pan:0};
+    const d=G.dist(p,v);
+    if(d>=max||!G.los(v,p))return null;
+    return {level:.68*Math.pow(1-d/max,.72),pan:clamp((p.x-v.x)/(max*.65),-1,1)};
+}
+function sfxAt(name,p,v,max=390,scale=1){
+    const audio=sfxSpatial(p,v,max);
+    if(audio)sfxCue(name,audio.level*scale,audio.pan);
+}
+function sfxTransitions(prev,next,v){
+    if(!prev||prev.phase!=='playing'||next.phase!=='playing')return;
+    const before=prev.players.find(p=>p.id===playerId),after=next.players.find(p=>p.id===playerId);
+    if(before?.alive&&after){
+        if(!after.alive)sfxCue('eliminated');
+        else if(Number.isFinite(after.health)&&Number.isFinite(before.health)&&after.health<before.health)sfxCue('hurt');
+    }
+    if(!prev.revealed&&next.revealed)sfxCue('reveal',.8);
+    else if(next.dead.length>prev.dead.length&&after?.alive)sfxCue('eliminated',.35);
+    if(next.found>prev.found)sfxCue(next.found===G.PARTS?'unlock':'key',next.found===G.PARTS ? .9 : .56);
+    // Only the role receiving a private signal hears its associated cue.
+    if(after?.alive&&next.role==='survivor'&&next.keyHint?.seconds>0&&!(prev.keyHint?.seconds>0))sfxCue('signal',.72);
+    if(after?.alive&&next.role==='killer'&&next.huntHint?.seconds>0&&
+        (!(prev.huntHint?.seconds>0)||next.huntHint.seconds>prev.huntHint.seconds+.25))sfxCue('hunt',.75);
+    for(const p of next.players){
+        const old=prev.players.find(q=>q.id===p.id);
+        if(!old||!p.alive)continue;
+        // A hidden killer's scythe is audible ONLY to that killer.
+        const audibleAttack=p.id===playerId&&next.role==='killer'||next.revealed&&p.killer;
+        if(audibleAttack&&p.attackFx>0&&(!(old.attackFx>0)||p.attackFx>old.attackFx+.08))sfxAt('swing',p,v);
+        if(next.revealed&&p.killer&&p.dashTime>0&&(!(old.dashTime>0)||p.dashTime>old.dashTime+.08))sfxAt('dash',p,v);
+        if(next.role==='killer'&&p.id!==playerId&&Number.isFinite(p.health)&&Number.isFinite(old.health)&&p.health<old.health&&p.alive)sfxAt('hurt',p,v,200,.65);
+    }
+    const relic=next.crucifix,oldRelic=prev.crucifix;
+    if(relic.holder&&oldRelic.holder!==relic.holder){
+        sfxAt('pickup',next.players.find(p=>p.id===relic.holder),v,390);
+    }
+    if(relic.flight&&!oldRelic.flight){
+        sfxAt('throw',next.players.find(p=>p.id===relic.flight.thrower)||relic,v,450);
+    }
+    if(!relic.flight&&oldRelic.flight&&relic.available)sfxAt('land',relic,v,450);
+    if(prev.remaining>60&&next.remaining<=60)sfxCue('warning',.75);
+    if(prev.remaining>10&&next.remaining<=10)sfxCue('warning',.9);
+    if(next.remaining<=5&&Math.ceil(next.remaining)<Math.ceil(prev.remaining)&&next.remaining>0)sfxCue('tick',.85);
+}
+function sfxFootsteps(v,now){
+    const aliveIds=new Set();
+    for(const raw of state.players){
+        if(!raw.alive)continue;
+        const p=visualPlayer(raw,now);
+        aliveIds.add(p.id);
+        // No remote footstep tells you about a player beyond visible range.
+        if(p.id!==v.id&&G.dist(p,v)>300){sfxSteps.delete(p.id);continue}
+        let track=sfxSteps.get(p.id);
+        if(!track){sfxSteps.set(p.id,{x:p.x,y:p.y,walk:0});continue}
+        const d=Math.hypot(p.x-track.x,p.y-track.y);track.x=p.x;track.y=p.y;
+        if(d>75||p.dashTime>0){track.walk=0;continue}
+        if(d<.05)continue;
+        track.walk+=d;
+        if(track.walk>=48){
+            track.walk%=48;
+            sfxAt('step',p,v,300,p.id===v.id ? .64 : .52);
+        }
+    }
+    for(const id of sfxSteps.keys())if(!aliveIds.has(id))sfxSteps.delete(id);
+}
+function sfxTick(now){
+    if(!sfxReady()||$('game').hidden||!state||state.phase==='lobby'){if(sfxLast||sfxAmbient)sfxReset();return}
+    const current=state;
+    if(current.phase==='ended'){
+        sfxStopAmbient();sfxSteps.clear();
+        if(sfxLast?.phase==='playing')sfxCue(current.winner===(current.role==='killer'?'killer':'survivors')?'win':'loss',.85);
+        sfxLast=current;return;
+    }
+    if(current.phase!=='playing')return;
+    const v=viewer();if(!v)return;
+    sfxStartAmbient();
+    if(!sfxLast||sfxLast.phase!=='playing'||sfxLast.code!==current.code||sfxLast.me!==current.me||current.remaining>sfxLast.remaining+5){
+        sfxSteps.clear();sfxDangerAt=0;
+        if(current.remaining>G.DURATION-2)sfxCue('start',.8);
+    }else if(sfxLast!==current)sfxTransitions(sfxLast,current,v);
+    sfxLast=current;
+    sfxFootsteps(v,now);
+    // The threat pulse is restricted to a visible, already-revealed killer.
+    if(current.revealed&&current.role==='survivor'&&me()?.alive&&now>=sfxDangerAt){
+        const enemy=current.players.find(p=>p.killer&&p.alive);
+        const nearby=enemy&&visualPlayer(enemy,now);
+        if(nearby&&sfxSpatial(nearby,v,220)){sfxAt('danger',nearby,v,220,1);sfxDangerAt=now+850}
+    }
+}
+$('sfxToggle').onclick=()=>{
+    if(!SFX_CONTEXT)return;
+    sfxEnabled=!sfxEnabled;
+    try{localStorage.setItem('crucifix.sfx',sfxEnabled?'on':'off')}catch(_){}
+    sfxReset(true);sfxLabel();sfxMasterGain();
+    if(sfxEnabled){sfxUnlock();sfxCue('pickup',.35)}
+};
+// Browser autoplay rules permit audio after an intentional click/key press.
+document.addEventListener('pointerdown',sfxUnlock,{capture:true,passive:true});
+document.addEventListener('keydown',sfxUnlock,{capture:true});
+document.addEventListener('visibilitychange',()=>{
+    sfxMasterGain();
+    if(document.hidden)sfxReset(true);
+});
+sfxLabel();
