@@ -1,63 +1,61 @@
 (function(root,factory){const v=factory();if(typeof module!=='undefined'&&module.exports)module.exports=v;else root.Game=v;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-// CRUCIFIX v0.6.0 — extended abbey: 1,800 tiles (three times the old map).
-const T=64,C=50,R=36,W=T*C,H=T*R,DURATION=720,PARTS=10,MAX=10;
+// CRUCIFIX v0.7.0 — 3,600-tile abbey; hold-to-collect and key signals.
+const T=64,C=75,R=48,W=T*C,H=T*R,DURATION=720,PARTS=10,MAX=10;
+const COLLECT_TIME=5,HINT_INTERVAL=180,HINT_DURATION=20;
 const grid=Array.from({length:R},(_,y)=>Array.from({length:C},(_,x)=>+(x===0||y===0||x===C-1||y===R-1)));
 function wallX(x,a,b,gaps=[]){for(let y=a;y<=b;y++)if(!gaps.includes(y))grid[y][x]=1}
 function wallY(y,a,b,gaps=[]){for(let x=a;x<=b;x++)if(!gaps.includes(x))grid[y][x]=1}
 
-// Four cross-wings, broad doorways and a double-height central nave.
-wallX(10,1,34,[3,4,12,13,20,21,30,31]);
-wallX(20,1,34,[5,6,10,11,23,24,28,29]);
-wallX(30,1,34,[2,3,14,15,19,20,31,32]);
-wallX(40,1,34,[5,6,11,12,22,23,28,29]);
-wallY(8,1,48,[3,4,14,15,24,25,35,36,43,44]);
-wallY(17,1,48,[6,7,12,13,21,22,23,24,25,26,27,28,29,33,34,46,47]);
-wallY(26,1,48,[4,5,16,17,23,24,34,35,43,44]);
+// Seven wings with cross-connections, a central nave, and irregular chambers.
+wallX(10,1,46,[3,4,12,13,22,23,34,35,43,44]);
+wallX(20,1,46,[5,6,10,11,25,26,32,33,45,46]);
+wallX(30,1,46,[2,3,14,15,20,21,36,37,42,43]);
+wallX(44,1,46,[5,6,11,12,25,26,32,33,44,45]);
+wallX(55,1,46,[3,4,14,15,22,23,35,36,42,43]);
+wallX(65,1,46,[5,6,11,12,26,27,32,33,45,46]);
+wallY(8,1,73,[3,4,14,15,24,25,36,37,49,50,59,60,69,70]);
+wallY(17,1,73,[6,7,12,13,23,24,31,32,33,34,35,36,37,38,39,40,41,42,43,48,49,57,58,70,71]);
+wallY(29,1,73,[4,5,16,17,25,26,36,37,50,51,60,61,68,69]);
+wallY(39,1,73,[6,7,13,14,23,24,37,38,47,48,61,62,70,71]);
 
-// Broken cloister walls, small chambers and columns provide cover.
-wallX(5,1,5,[3,4]);          wallY(12,1,6,[3,4]);
-wallX(15,9,15,[11,12]);      wallY(4,12,18,[15,16]);
-wallY(4,22,28,[24,25]);      wallX(35,1,6,[3,4]);
-wallY(12,32,38,[34,35]);     wallX(45,9,15,[12,13]);
-wallX(5,19,24,[21,22]);      wallY(22,12,18,[15,16]);
-wallX(35,19,24,[21,22]);     wallY(21,42,48,[44,45]);
-wallY(30,2,8,[4,5]);         wallX(15,28,33,[30,31]);
-wallY(32,22,28,[24,25]);     wallX(35,28,33,[30,31]);
-wallY(30,42,48,[44,45]);
+wallX(5,1,6,[3,4]);         wallY(4,12,18,[15,16]);
+wallX(25,1,6,[3,4]);        wallY(4,32,42,[36,37]);
+wallX(49,1,6,[3,4]);        wallY(4,57,63,[59,60]);
+wallX(69,2,6,[4,5]);        wallY(12,1,7,[3,4]);
+wallX(15,9,15,[11,12]);     wallY(12,22,28,[24,25]);
+wallY(12,46,53,[49,50]);    wallX(60,9,15,[12,13]);
+wallY(12,67,73,[69,70]);    wallX(5,19,27,[22,23]);
+wallY(23,12,18,[15,16]);    wallX(25,19,27,[22,23]);
+wallX(49,19,27,[22,23]);    wallY(23,57,63,[59,60]);
+wallX(69,19,27,[23,24]);    wallY(34,2,8,[4,5]);
+wallX(15,31,37,[34,35]);    wallY(34,22,28,[24,25]);
+wallY(34,32,42,[36,37]);    wallX(49,31,37,[34,35]);
+wallY(34,57,63,[60,61]);    wallX(69,31,37,[34,35]);
+wallX(5,41,46,[43,44]);     wallY(43,12,18,[15,16]);
+wallX(25,41,46,[43,44]);    wallY(43,32,42,[37,38]);
+wallY(43,46,53,[49,50]);    wallX(60,41,46,[43,44]);
+wallY(43,67,73,[69,70]);
+
 for(const [x,y] of [
-    [23,11],[27,11],[23,14],[27,14],
-    [23,20],[27,20],[23,23],[27,23],
-    [3,15],[7,15],[13,19],[18,24],
-    [32,16],[38,16],[42,4],[47,5],
-    [3,28],[7,33],[12,32],[18,28],
-    [32,28],[38,33],[42,33],[47,28]
-])grid[y][x]=1;
+ [33,11],[41,11],[33,14],[41,14],[33,20],[41,20],[33,26],[41,26],
+ [3,15],[7,15],[13,19],[18,26],[22,31],[28,37],
+ [46,10],[53,15],[57,19],[63,26],[67,10],[72,15],
+ [3,31],[7,37],[12,36],[18,31],[46,31],[53,37],[57,31],[63,37],
+ [3,41],[7,45],[22,41],[28,45],[46,41],[53,45],[67,41],[72,45]
+]) grid[y][x]=1;
 
-const rooms=[
-    {x:5,y:4,name:'VESTRY'},
-    {x:15,y:4,name:'SCRIPTORIUM'},
-    {x:25,y:4,name:'BELL TOWER'},
-    {x:35,y:4,name:'OBSERVATORY'},
-    {x:44,y:4,name:'GATEHOUSE'},
-    {x:5,y:12,name:'OSSUARY'},
-    {x:15,y:12,name:'ARCHIVE'},
-    {x:25,y:12,name:'NAVE'},
-    {x:35,y:12,name:'SACRISTY'},
-    {x:44,y:12,name:'REFECTORY'},
-    {x:5,y:21,name:'CATACOMBS'},
-    {x:15,y:21,name:'RELIQUARY'},
-    {x:25,y:21,name:'SANCTUARY'},
-    {x:35,y:21,name:'CHAPEL'},
-    {x:44,y:21,name:'INFIRMARY'},
-    {x:5,y:30,name:'CRYPT'},
-    {x:15,y:30,name:'CANDLE WORKS'},
-    {x:25,y:30,name:'CLOISTER'},
-    {x:35,y:30,name:'CELLAR'},
-    {x:44,y:30,name:'GARDEN'}
+const roomNames=[
+ ['VESTRY','SCRIPTORIUM','BELL TOWER','WATCH TOWER','OBSERVATORY','GATEHOUSE','ARMOURY'],
+ ['OSSUARY','ARCHIVE','CANDLE HALL','NAVE','SACRISTY','REFECTORY','KITCHEN'],
+ ['CATACOMBS','RELIQUARY','CONFESSIONAL','SANCTUARY','CHAPEL','INFIRMARY','HERBARIUM'],
+ ['CRYPT','CANDLE WORKS','STONE WORKS','CLOISTER','CELLAR','PANTRY','GARDEN'],
+ ['TOMB GALLERY','OLD LIBRARY','PRAYER HALL','VIGIL CHAMBER','WINE VAULT','WELL HOUSE','RUINED COURT']
 ];
-
-const altar={x:25.5*T,y:17.5*T};
+const rooms=roomNames.flatMap((row,ry)=>row.map((name,cx)=>({
+    x:[5,15,25,37,49,60,69][cx],y:[4,12,23,34,43][ry],name
+})));
+const altar={x:37.5*T,y:23.5*T};
 const point=(x,y)=>({x:(x+.5)*T,y:(y+.5)*T});
 const keyZones=rooms.map(r=>({
     x:r.x,y:r.y,
@@ -68,9 +66,6 @@ const keyZones=rooms.map(r=>({
         .filter(p=>Math.hypot(p.x-altar.x,p.y-altar.y)>200)
 })).filter(z=>z.sites.length);
 const spots=keyZones.flatMap(z=>z.sites);
-
-// At least two fragments per outer quadrant when possible,
-// with the other fragments selected from different rooms.
 function pickKeySpots(occupied=[]){
     const used=new Set(occupied.map(p=>p.x+':'+p.y));
     const zones=keyZones.map(z=>({
@@ -79,7 +74,7 @@ function pickKeySpots(occupied=[]){
     const chosen=[];
     for(const left of [true,false])for(const top of [true,false]){
         const candidates=zones.filter(z=>
-            (left?z.x<20:z.x>30)&&(top?z.y<17:z.y>17));
+            (left?z.x<30:z.x>44)&&(top?z.y<17:z.y>29));
         chosen.push(...shuffle(candidates).slice(0,2));
     }
     chosen.push(...shuffle(zones.filter(z=>!chosen.includes(z)))
@@ -94,38 +89,132 @@ function los(a,b){const d=dist(a,b),n=Math.ceil(d/12);for(let i=1;i<n;i++)if(til
 function move(p,dx,dy){let n=Math.max(1,Math.ceil(Math.hypot(dx,dy)/9));for(let i=0;i<n;i++){if(free(p.x+dx/n,p.y))p.x+=dx/n;if(free(p.x,p.y+dy/n))p.y+=dy/n}}
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function note(g,text,type='normal'){g.events.unshift({id:++g.eventId,text,type,t:g.remaining});g.events=g.events.slice(0,7)}
-function player(id,name,bot=false){return {id,name,bot,x:0,y:0,alive:true,killer:false,angle:0,stamina:100,attackCd:0,dashCd:0,dashTime:0,attackFx:0,crucifix:false,input:{},lastSeq:-1,ai:{},moving:false}}
+function player(id,name,bot=false){return {id,name,bot,x:0,y:0,alive:true,killer:false,angle:0,stamina:100,attackCd:0,dashCd:0,dashTime:0,attackFx:0,crucifix:false,input:{},lastSeq:-1,ai:{},moving:false,collectId:null,collectTime:0}}
 function create(code='LOCAL'){return {code,players:[],phase:'lobby',remaining:DURATION,revealed:false,keys:[],found:0,crucifix:{...altar,available:false,holder:null},events:[],eventId:0,dead:[],winner:null,reason:'',host:null}}
 function addPlayer(g,id,name,bot=false){if(g.phase!=='lobby'||g.players.length>=MAX)return null;const p=player(id,name,bot);g.players.push(p);if(!g.host&&!bot)g.host=id;return p}
 const botNames=['Ash','Morgan','Rune','Wren','Sable','Vale','Rowan','Onyx','Hollow'];
 function fillBots(g,count){for(let i=0;g.players.length<count&&g.players.length<MAX;i++)addPlayer(g,'bot-'+i,botNames[i%botNames.length],true)}
 function start(g,forced=null){if(g.phase!=='lobby'||g.players.length<2)return false;const k=forced?g.players.find(p=>p.id===forced):null;const killer=k||g.players[Math.floor(Math.random()*g.players.length)];const spawn=shuffle(spots);g.players.forEach((p,i)=>{Object.assign(p,player(p.id,p.name,p.bot),spawn[i],{killer:p===killer})});g.phase='playing';g.remaining=DURATION;g.revealed=false;g.found=0;g.keys=pickKeySpots(spawn.slice(0,g.players.length)).map((s,i)=>({...s,id:i,taken:false}));g.crucifix={...altar,available:false,holder:null};g.events=[];g.dead=[];g.winner=null;g.reason='';note(g,'The gates are sealed. Trust no one.');return true}
-function setInput(p,i,seq){if(!p||!Number.isSafeInteger(seq)||seq<=p.lastSeq)return; p.lastSeq=seq; p.input={x:clamp(Number(i.x)||0,-1,1),y:clamp(Number(i.y)||0,-1,1),angle:Number.isFinite(i.angle)?i.angle:0,sprint:!!i.sprint,attack:!!i.attack,dash:!!i.dash,interact:!!i.interact}}
+function setInput(p,i,seq){if(!p||!Number.isSafeInteger(seq)||seq<=p.lastSeq)return; p.lastSeq=seq; p.input={x:clamp(Number(i.x)||0,-1,1),y:clamp(Number(i.y)||0,-1,1),angle:Number.isFinite(i.angle)?i.angle:0,sprint:!!i.sprint,attack:!!i.attack,dash:!!i.dash,interact:!!i.interact,holdCollect:i.holdCollect===true}}
 function end(g,winner,reason){g.phase='ended';g.winner=winner;g.reason=reason;note(g,reason,winner==='killer'?'danger':'success')}
-function eliminate(g,p,k){p.alive=false;p.moving=false;g.dead.push({x:p.x,y:p.y,name:p.name});if(p.crucifix){p.crucifix=false;g.crucifix.holder=null;g.crucifix.available=true;g.crucifix.x=p.x;g.crucifix.y=p.y;note(g,'The crucifix has been dropped.','gold')}
+function eliminate(g,p,k){p.alive=false;p.moving=false;resetCollection(p);g.dead.push({x:p.x,y:p.y,name:p.name});if(p.crucifix){p.crucifix=false;g.crucifix.holder=null;g.crucifix.available=true;g.crucifix.x=p.x;g.crucifix.y=p.y;note(g,'The crucifix has been dropped.','gold')}
 if(!g.revealed){g.revealed=true;note(g,'The killer has been revealed: '+k.name+'!','danger')}else note(g,p.name+' has fallen.','danger');
 if(!g.players.some(a=>a.alive&&!a.killer))end(g,'killer','No survivors remain.')}
-function interact(g,p){if(p.killer)return;
-for(const k of g.keys)if(!k.taken&&dist(p,k)<55&&los(p,k)){k.taken=true;g.found++;note(g,p.name+' recovered a key fragment ('+g.found+'/'+PARTS+').','gold');if(g.found===PARTS){g.crucifix.available=true;note(g,'The crucifix is unlocked in the sanctuary.','gold')}return}
-if(g.crucifix.available&&!g.crucifix.holder&&dist(p,g.crucifix)<65&&los(p,g.crucifix)){p.crucifix=true;g.crucifix.holder=p.id;g.crucifix.available=false;note(g,p.name+' holds the crucifix.','gold')}}
+function nearFragment(g,p){
+    return g.keys.find(k=>!k.taken&&dist(p,k)<55&&los(p,k));
+}
+function resetCollection(p){p.collectId=null;p.collectTime=0}
+function collectFragment(g,p,input,dt){
+    if(!p.alive||p.killer||!input.holdCollect||p.moving||Math.hypot(input.x||0,input.y||0)>.001){
+        resetCollection(p);return;
+    }
+    const key=nearFragment(g,p);
+    if(!key){resetCollection(p);return}
+    if(p.collectId!==key.id){p.collectId=key.id;p.collectTime=0}
+    p.collectTime+=dt;
+    if(p.collectTime+1e-8<COLLECT_TIME)return;
+    key.taken=true;
+    resetCollection(p);
+    g.found++;
+    note(g,p.name+' recovered a key fragment ('+g.found+'/'+PARTS+').','gold');
+    if(g.found===PARTS){
+        g.crucifix.available=true;
+        note(g,'The crucifix is unlocked in the sanctuary.','gold');
+    }
+}
+function interact(g,p){
+    if(p.killer)return;
+    if(g.crucifix.available&&!g.crucifix.holder&&dist(p,g.crucifix)<65&&los(p,g.crucifix)){
+        p.crucifix=true;g.crucifix.holder=p.id;g.crucifix.available=false;
+        note(g,p.name+' holds the crucifix.','gold');
+    }
+}
+function keySignal(g,p,remaining){
+    if(g.phase!=='playing'||!p?.alive||p.killer||!remaining.length)return null;
+    const elapsed=clamp(DURATION-g.remaining,0,DURATION);
+    const pulse=Math.floor((elapsed+1e-8)/HINT_INTERVAL);
+    const active=pulse>=1&&pulse*HINT_INTERVAL<DURATION
+        ? Math.max(0,HINT_DURATION-(elapsed-pulse*HINT_INTERVAL)):0;
+    const next=(pulse+1)*HINT_INTERVAL;
+    return {
+        seconds:active>1e-8?Math.min(HINT_DURATION,active):0,
+        next:next<DURATION?Math.max(0,next-elapsed):null,
+        sites:active>1e-8?remaining.map(k=>({id:k.id,x:k.x,y:k.y})):[]
+    };
+}
 function attack(g,p){if(p.attackCd>0)return;if(p.killer){p.attackCd=1.35;p.attackFx=.28;const hits=g.players.filter(q=>q.alive&&!q.killer&&dist(p,q)<98&&los(p,q)).filter(q=>Math.abs(Math.atan2(Math.sin(Math.atan2(q.y-p.y,q.x-p.x)-p.angle),Math.cos(Math.atan2(q.y-p.y,q.x-p.x)-p.angle)))<1.10).sort((a,b)=>dist(p,a)-dist(p,b));if(hits[0])eliminate(g,hits[0],p)}
 else if(p.crucifix&&g.revealed){p.attackCd=2;p.attackFx=.42;const k=g.players.find(q=>q.killer&&q.alive);if(k&&dist(p,k)<135&&los(p,k)){k.alive=false;end(g,'survivors',p.name+' banished the killer with the crucifix.')}}
 }
-function route(a,b){const sx=Math.floor(a.x/T),sy=Math.floor(a.y/T),tx=Math.floor(b.x/T),ty=Math.floor(b.y/T),s=sy*C+sx,t=ty*C+tx;if(s===t)return [b];const q=[s],prev=new Int16Array(C*R).fill(-1);prev[s]=s;for(let i=0;i<q.length;i++){let c=q[i],x=c%C,y=Math.floor(c/C);for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){let nx=x+dx,ny=y+dy,n=ny*C+nx;if(grid[ny]?.[nx]!==0||prev[n]!==-1)continue;prev[n]=c;q.push(n);if(n===t){const r=[b];let v=t;while(prev[v]!==s&&v!==s){v=prev[v];r.push({x:(v%C+.5)*T,y:(Math.floor(v/C)+.5)*T})}return r.reverse()}}}return [b]}
+// Precompute walkable tile links for inexpensive bot searches on the larger map.
+const routeLinks=Array.from({length:C*R},(_,i)=>{
+    const x=i%C,y=Math.floor(i/C);
+    return [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]
+        .filter(([a,b])=>grid[b]?.[a]===0).map(([a,b])=>b*C+a);
+});
+function route(a,b){
+    const s=Math.floor(a.y/T)*C+Math.floor(a.x/T),t=Math.floor(b.y/T)*C+Math.floor(b.x/T);
+    if(s===t||!routeLinks[s]||!routeLinks[t])return [b];
+    const q=new Int16Array(C*R),prev=new Int16Array(C*R).fill(-1);
+    q[0]=s;prev[s]=s;let tail=1;
+    for(let i=0;i<tail;i++){
+        const c=q[i];
+        for(const n of routeLinks[c]){
+            if(prev[n]!==-1)continue;
+            prev[n]=c;q[tail++]=n;
+            if(n===t){
+                const result=[b];
+                let v=t;
+                while(prev[v]!==s&&v!==s){
+                    v=prev[v];
+                    result.push({x:(v%C+.5)*T,y:(Math.floor(v/C)+.5)*T});
+                }
+                return result.reverse();
+            }
+        }
+    }
+    return [b];
+}
+function escapeTarget(p,k){
+    const required=dist(p,k)+200;let best=null,bestDist=Infinity;
+    for(const s of spots){
+        if(dist(s,k)<=required)continue;
+        const d=dist(s,p);
+        if(d<bestDist){best=s;bestDist=d;}
+    }
+    return best;
+}
 function botInput(g,p,dt){const ai=p.ai;ai.wait=(ai.wait||0)-dt; const k=g.players.find(q=>q.killer&&q.alive);let target=null,attackNow=false,dash=false,run=false;let nearby=g.players.filter(q=>q.alive&&!q.killer&&q!==p).sort((a,b)=>dist(p,a)-dist(p,b));if(p.killer){target=nearby[0];if(target){attackNow=dist(p,target)<87&&los(p,target);dash=g.revealed&&dist(p,target)>95&&dist(p,target)<225&&los(p,target);run=g.revealed&&dist(p,target)>105}}
 else if(p.crucifix&&g.revealed&&k){target=k;attackNow=dist(p,k)<125&&los(p,k);run=true}
-else if(g.revealed&&k&&dist(p,k)<235&&los(p,k)){target=spots.filter(s=>dist(s,k)>dist(p,k)+200).sort((a,b)=>dist(p,a)-dist(p,b))[0];run=true}
-else {if(ai.wait<=0||!ai.target||dist(p,ai.target)<45||(ai.target.taken)){const options=g.keys.filter(f=>!f.taken);if(g.crucifix.available&&!g.crucifix.holder&&g.revealed&&Math.random()<.7)ai.target=g.crucifix;else if(options.length&&Math.random()<.4)ai.target=options[Math.floor(Math.random()*options.length)];else ai.target=spots[Math.floor(Math.random()*spots.length)];ai.wait=4+Math.random()*5}target=ai.target}
+else if(g.revealed&&k&&dist(p,k)<235&&los(p,k)){target=escapeTarget(p,k);run=true}
+else {
+    const fragment=nearFragment(g,p);
+    if(fragment)return {x:0,y:0,angle:Math.atan2(fragment.y-p.y,fragment.x-p.x),sprint:false,attack:false,dash:false,interact:false,holdCollect:true};
+    const pursuingKey=g.keys.includes(ai.target)&&!ai.target.taken;
+    const pursuingRelic=ai.target===g.crucifix&&g.crucifix.available;
+    if(!ai.target||ai.target.taken||dist(p,ai.target)<45||
+       (ai.wait<=0&&!pursuingKey&&!pursuingRelic)){
+        const options=g.keys.filter(f=>!f.taken);
+        if(g.crucifix.available&&!g.crucifix.holder&&g.revealed&&Math.random()<.7)ai.target=g.crucifix;
+        else if(options.length&&Math.random()<.65){
+            const nearby=options.sort((a,b)=>dist(p,a)-dist(p,b)).slice(0,3);
+            ai.target=nearby[Math.floor(Math.random()*nearby.length)];
+        }else ai.target=spots[Math.floor(Math.random()*spots.length)];
+        ai.wait=4+Math.random()*5;
+    }
+    target=ai.target;
+}
 target=target||p;const direct=los(p,target);ai.pathWait=(ai.pathWait||0)-dt;if(!direct&&(ai.pathWait<=0||!ai.path||!ai.path.length)){ai.path=route(p,target);ai.pathWait=.65+Math.random()*.25}
 while(ai.path?.length&&dist(p,ai.path[0])<19)ai.path.shift();const waypoint=direct?target:(ai.path?.[0]||target);const d=dist(p,waypoint);let angle=Math.atan2(waypoint.y-p.y,waypoint.x-p.x);if(attackNow||dash)angle=Math.atan2(target.y-p.y,target.x-p.x);
-return {x:d>15?(waypoint.x-p.x)/d:0,y:d>15?(waypoint.y-p.y)/d:0,angle,sprint:run,attack:attackNow,dash,interact:!p.killer&&(g.keys.some(f=>!f.taken&&dist(p,f)<50)||(g.crucifix.available&&dist(p,g.crucifix)<60))}}
+return {x:d>15?(waypoint.x-p.x)/d:0,y:d>15?(waypoint.y-p.y)/d:0,angle,sprint:run,attack:attackNow,dash,interact:!p.killer&&g.crucifix.available&&dist(p,g.crucifix)<60,holdCollect:false}}
 function tick(g,dt){if(g.phase!=='playing')return;dt=clamp(dt,0,.1);g.remaining=Math.max(0,g.remaining-dt);if(g.remaining<=0){end(g,'survivors','Dawn has arrived. The survivors win.');return}
 for(const p of g.players){if(!p.alive||g.phase!=='playing')continue;const i=p.bot?botInput(g,p,dt):p.input;p.attackCd=Math.max(0,p.attackCd-dt);p.dashCd=Math.max(0,p.dashCd-dt);p.attackFx=Math.max(0,p.attackFx-dt);p.dashTime=Math.max(0,p.dashTime-dt);p.angle=Number.isFinite(i.angle)?i.angle:p.angle;
 if(i.dash&&p.killer&&g.revealed&&p.dashCd<=0){p.dashCd=6;p.dashTime=.24;p.dashAngle=p.angle}
 let x=i.x||0,y=i.y||0,len=Math.hypot(x,y);if(len>1){x/=len;y/=len}let sprint=i.sprint&&len>.1&&p.stamina>2;let speed=sprint?220:151;if(p.killer&&g.revealed)speed+=12;if(sprint)p.stamina=Math.max(0,p.stamina-dt*27);else p.stamina=Math.min(100,p.stamina+dt*17);
-if(p.dashTime>0){x=Math.cos(p.dashAngle);y=Math.sin(p.dashAngle);speed=700}p.moving=Math.hypot(x,y)>.1;move(p,x*speed*dt,y*speed*dt);if(i.interact)interact(g,p);if(i.attack)attack(g,p);if(!p.bot){i.attack=false;i.dash=false;i.interact=false}}
+if(p.dashTime>0){x=Math.cos(p.dashAngle);y=Math.sin(p.dashAngle);speed=700}p.moving=Math.hypot(x,y)>.1;move(p,x*speed*dt,y*speed*dt);collectFragment(g,p,i,dt);if(i.interact)interact(g,p);if(i.attack)attack(g,p);if(!p.bot){i.attack=false;i.dash=false;i.interact=false}}
 }
 function reset(g){const humans=g.players.filter(p=>!p.bot);Object.assign(g,create(g.code));for(const p of humans)addPlayer(g,p.id,p.name);return g}
-function snapshot(g,id){const me=g.players.find(p=>p.id===id);return {code:g.code,phase:g.phase,remaining:g.remaining,revealed:g.revealed,found:g.found,keys:g.keys.filter(k=>!k.taken),crucifix:{...g.crucifix},events:g.events,dead:g.dead,winner:g.winner,reason:g.reason,host:g.host,me:id,role:g.phase==='lobby'?null:me?.killer?'killer':'survivor',players:g.players.map(p=>({id:p.id,name:p.name,bot:p.bot,x:p.x,y:p.y,alive:p.alive,angle:p.angle,crucifix:p.crucifix,moving:p.moving,attackFx:(!p.killer||g.revealed||p.id===id)?p.attackFx:0,dashTime:p.dashTime,killer:g.revealed||g.phase==='ended'||p.id===id?p.killer:false,...(p.id===id?{stamina:p.stamina,attackCd:p.attackCd,dashCd:p.dashCd}:{})}))}}
-return {T,C,R,W,H,DURATION,PARTS,MAX,grid,rooms,altar,dist,los,free,create,addPlayer,fillBots,start,tick,setInput,snapshot,reset,end};
+function snapshot(g,id){const me=g.players.find(p=>p.id===id),remaining=g.keys.filter(k=>!k.taken);
+const nearby=g.phase==='playing'&&me?.alive?remaining.filter(k=>dist(me,k)<=475&&los(me,k)):[];
+return {code:g.code,phase:g.phase,remaining:g.remaining,revealed:g.revealed,found:g.found,keys:nearby,keyHint:keySignal(g,me,remaining),collection:g.phase==='playing'&&me?.alive&&!me.killer&&me.collectTime>0&&remaining.some(k=>k.id===me.collectId)?{id:me.collectId,elapsed:me.collectTime,required:COLLECT_TIME}:null,crucifix:{...g.crucifix},events:g.events,dead:g.dead,winner:g.winner,reason:g.reason,host:g.host,me:id,role:g.phase==='lobby'?null:me?.killer?'killer':'survivor',players:g.players.map(p=>({id:p.id,name:p.name,bot:p.bot,x:p.x,y:p.y,alive:p.alive,angle:p.angle,crucifix:p.crucifix,moving:p.moving,attackFx:(!p.killer||g.revealed||p.id===id)?p.attackFx:0,dashTime:p.dashTime,killer:g.revealed||g.phase==='ended'||p.id===id?p.killer:false,...(p.id===id?{stamina:p.stamina,attackCd:p.attackCd,dashCd:p.dashCd}:{})}))}}
+return {T,C,R,W,H,DURATION,PARTS,MAX,COLLECT_TIME,HINT_INTERVAL,HINT_DURATION,grid,rooms,altar,dist,los,free,create,addPlayer,fillBots,start,tick,setInput,snapshot,reset,end};
 });
