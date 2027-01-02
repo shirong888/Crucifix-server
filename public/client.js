@@ -71,8 +71,63 @@ function connection(label,online){const k=label+'|'+online;if(k===connectionKey)
 function setup(type){mode=type;show('setup');show('localFields',type==='local');show('onlineFields',type==='online');$('setupTag').textContent=type==='local'?'PRACTICE':'MULTIPLAYER';$('setupTitle').textContent=type==='local'?'Enter the sanctuary':'Find your party';$('setupDesc').textContent=type==='local'?'Choose your role and practice against bots.':'Create a private room or join a friend.';$('error').textContent='';try{$('name').value=localStorage.getItem('crucifix-name')||$('name').value;$('server').value=localStorage.getItem('crucifix-server')||defaultServer()}catch{}}
 function name(){const n=$('name').value.trim().slice(0,18)||'Player';try{localStorage.setItem('crucifix-name',n)}catch{}return n}
 function cleanInput(){keys.clear();attack=dash=interact=pendingDash=false;mouse.active=false}
-function gameView(){show('menu',false);show('setup',false);show('lobby',false);show('game');show('leave');show('result',false);cleanInput();eventVersion='';canvas.focus()}
-function localStart(){resetMotion();mode='local';local=G.create();playerId='you';G.addPlayer(local,playerId,name());G.fillBots(local,+$('count').value);let r=$('role').value;G.start(local,r==='killer'?'you':r==='survivor'?local.players[1].id:null);state=G.snapshot(local,playerId);seq=0;gameView();connection('Local practice',false);updateHud()}
+function gameView(){show('menu',false);show('setup',false);show('lobby',false);show('selection',false);show('game');show('leave');show('result',false);cleanInput();eventVersion='';canvas.focus()}
+function localStart(){
+    resetMotion();mode='local';local=G.create();playerId='you';G.addPlayer(local,playerId,name());G.fillBots(local,+$('count').value);
+    const r=$('role').value,bots=local.players.filter(p=>p.bot);
+    // Random practice includes every participant; retain explicit training roles.
+    const forced=r==='killer'?'you':r==='survivor'?bots[Math.floor(Math.random()*bots.length)]?.id:null;
+    G.start(local,forced,G.SELECTION_DURATION);state=G.snapshot(local,playerId);seq=0;
+    connection('Local practice',false);
+    if(state.phase==='selecting')selectionView();else{gameView();updateHud()}
+}
+function setSelectionText(id,value){const el=$(id);if(el.textContent!==value)el.textContent=value}
+function selectionView(){
+    if($('selection').hidden){
+        for(const id of ['menu','setup','lobby','result','game','leave'])show(id,false);
+        show('selection');cleanInput();setSelectionText('selectionRole','');$('selectionLeave').focus();
+    }
+    updateSelection();
+}
+function updateSelection(){
+    if(state?.phase!=='selecting'||!state.selection)return;
+    const {duration,remaining}=state.selection;
+    const elapsed=clamp(duration-remaining+(mode==='online'?Math.min(.4,Math.max(0,(performance.now()-lastSnapshot)/1000)):0),0,duration);
+    const locked=state.role==='killer'||state.role==='survivor';
+    const panel=$('selectionPanel');
+    panel.classList.toggle('is-killer',locked&&state.role==='killer');
+    panel.classList.toggle('is-locked',locked);
+    show('selectionRoll',!locked);show('selectionOutcome',locked);
+    setSelectionText('selectionTitle',locked?'Your role is sealed':'Choosing the killer');
+    setSelectionText('selectionCount',state.players.length+' participants · '+state.players.filter(p=>p.bot).length+' bots');
+    if(!locked){
+        // The spinning roster is cosmetic and never ends on the real killer's name.
+        const names=state.players;
+        if(names.length){
+            const index=Math.floor(elapsed*8)%names.length;
+            const label=p=>p.name+(p.bot?' · BOT':p.id===playerId?' · YOU':'');
+            for(const [id,delta] of [['selectionPrev',-1],['selectionName',0],['selectionNext',1]])
+                setSelectionText(id,label(names[(index+delta+names.length)%names.length]));
+        }
+        setSelectionText('selectionCaption','The killer’s identity will remain hidden.');
+    }else{
+        setSelectionText('selectionRole',state.role==='killer'?'YOU ARE THE KILLER':'YOU ARE A SURVIVOR');
+        setSelectionText('selectionCaption',state.role==='killer'?'Blend in. Do not reveal your identity.':'Trust no one. Find the fragments or survive until dawn.');
+    }
+    setSelectionText('selectionTime',Math.max(1,Math.ceil(duration-elapsed))+'s');
+    $('selectionBar').style.width=(100*clamp(elapsed/duration,0,1)).toFixed(1)+'%';
+}
+function routeRoundView(before,throttled=false){
+    if(state.phase==='selecting'){selectionView();return}
+    if(state.phase==='lobby'){
+        show('selection',false);
+        if(before!=='lobby'){show('result',false);show('game',false);show('lobby');show('leave')}
+        renderLobby();return;
+    }
+    if(before==='lobby'||before==='selecting'||$('game').hidden)gameView();
+    const now=performance.now();
+    if(!throttled||before!==state.phase||now-lastHud>=100){lastHud=now;updateHud()}
+}
 function defaultServer(){return location.hostname?.endsWith('github.io')?'https://crucifix-server.onrender.com':/^https?:/.test(location.protocol)?location.origin:''}
 async function request(path,data,base=server){const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(data),signal:AbortSignal.timeout(path==='/api/create'||path==='/api/join'?65000:6000)});let j;try{j=await response.json()}catch{throw Error('Not a Crucifix multiplayer server.')}if(!response.ok||j.error)throw Error(j.error||'Server error');return j}
 async function enterOnline(create){$('error').textContent='Connecting…';$('create').disabled=$('join').disabled=true;try{server=($('server').value.trim()||defaultServer()).replace(/\/+$/,'');if(!/^https?:\/\//i.test(server))throw Error('Enter the HTTP or HTTPS address of your game server.');const j=await request(create?'/api/create':'/api/join',{name:name(),code:$('roomCode').value.trim().toUpperCase()});room=j.code;token=j.token;playerId=j.id;resetMotion();state=j.state;mode='online';seq=0;try{localStorage.setItem('crucifix-server',$('server').value.trim())}catch{}show('setup',false);show('menu',false);show('lobby');show('leave');connection('Room '+room,true);renderLobby();const e=++epoch;clearTimeout(pollTimer);poll(e)}catch(e){$('error').textContent=e.message==='Failed to fetch'?'Could not reach the multiplayer server. Check the URL and HTTPS settings.':e.message}finally{$('create').disabled=$('join').disabled=false}}
@@ -85,24 +140,23 @@ async function poll(e){
   const j=await request('/api/sync',{code:room,token,seq:++seq,input:readInput()});
   if(e!==epoch||version!==actionVersion)return;
   const previous=state?.phase;acceptSnapshot(j.state,performance.now()-began);connection('Room '+room,true);
-  if(state.phase==='lobby'){if(previous!=='lobby'){show('result',false);show('game',false);show('lobby')}renderLobby()}
-  else{if(previous==='lobby'||$('game').hidden)gameView();updateHud()}
+  routeRoundView(previous);
  }catch(err){
   if(e===epoch){connection('Reconnecting…',false);$('lobbyStatus').textContent=err.message;
    if(err.message==='Room not found'||err.message==='Session expired'){await exit();alert('The multiplayer room has closed.')}}
  }finally{
-  pollBusy=false;if(e===epoch&&mode==='online'){const period=state?.phase==='playing'?MATCH_POLL:LOBBY_POLL;pollTimer=setTimeout(()=>poll(e),Math.max(15,period-(performance.now()-began)))}
+  pollBusy=false;if(e===epoch&&mode==='online'){const period=state?.phase==='playing'?MATCH_POLL:state?.phase==='selecting'?120:LOBBY_POLL;pollTimer=setTimeout(()=>poll(e),Math.max(15,period-(performance.now()-began)))}
  }
 }
 async function onlineAction(path,extra={}){
  const currentEpoch=epoch;actionVersion++;try{
   const began=performance.now(),j=await request(path,{code:room,token,...extra});if(currentEpoch!==epoch)return;
   actionVersion++;const before=state?.phase;acceptSnapshot(j.state,performance.now()-began);
-  if(state.phase==='playing'&&before!=='playing')gameView();else if(state.phase==='lobby'){show('result',false);show('game',false);show('lobby');renderLobby()}updateHud()
+  routeRoundView(before);
  }catch(e){if(currentEpoch===epoch){$('lobbyStatus').textContent=e.message;if(!$('result').hidden)alert(e.message)}}
 }
-async function exit(){const was=mode;if(was==='online'&&token)request('/api/leave',{code:room,token}).catch(()=>{});epoch++;clearTimeout(pollTimer);resetMotion();mode=null;state=null;local=null;token='';room='';cleanInput();for(const id of ['game','lobby','result','setup','leave'])show(id,false);show('menu');connection('Offline',false)}
-$('play').onclick=()=>setup('local');$('online').onclick=()=>setup('online');$('closeSetup').onclick=()=>{show('setup',false);mode=null};$('localStart').onclick=localStart;$('create').onclick=()=>enterOnline(true);$('join').onclick=()=>enterOnline(false);$('startOnline').onclick=()=>onlineAction('/api/start',{fill:$('fillBots').checked});$('exitLobby').onclick=exit;$('leave').onclick=exit;$('mainMenu').onclick=exit;$('again').onclick=()=>mode==='local'?localStart():state?.host===playerId?onlineAction('/api/reset'):exit();
+async function exit(){const was=mode;if(was==='online'&&token)request('/api/leave',{code:room,token}).catch(()=>{});epoch++;clearTimeout(pollTimer);resetMotion();mode=null;state=null;local=null;token='';room='';cleanInput();for(const id of ['game','lobby','selection','result','setup','leave'])show(id,false);show('menu');connection('Offline',false)}
+$('selectionLeave').onclick=()=>exit();$('play').onclick=()=>setup('local');$('online').onclick=()=>setup('online');$('closeSetup').onclick=()=>{show('setup',false);mode=null};$('localStart').onclick=localStart;$('create').onclick=()=>enterOnline(true);$('join').onclick=()=>enterOnline(false);$('startOnline').onclick=()=>onlineAction('/api/start',{fill:$('fillBots').checked});$('exitLobby').onclick=exit;$('leave').onclick=exit;$('mainMenu').onclick=exit;$('again').onclick=()=>mode==='local'?localStart():state?.host===playerId?onlineAction('/api/reset'):exit();
 const held=k=>keys.has(k);function me(){return state?.players.find(p=>p.id===playerId)}
 function viewer(){const p=me();if(p?.alive)return visualPlayer(p);const alive=state?.players.filter(a=>a.alive)||[];const selected=alive[spectate%Math.max(1,alive.length)]||p;return selected?visualPlayer(selected):null}
 function movementInput(){const x=(held('d')||held('arrowright')?1:0)-(held('a')||held('arrowleft')?1:0),y=(held('s')||held('arrowdown')?1:0)-(held('w')||held('arrowup')?1:0),raw=me(),p=raw?visualPlayer(raw):null;let angle=p?.angle||0;if(mouse.active&&p){angle=Math.atan2(mouse.y/cam.z+cam.y-p.y,mouse.x/cam.z+cam.x-p.x)}else if(x||y)angle=Math.atan2(y,x);return {x,y,angle,sprint:held('shift')}}
@@ -125,7 +179,7 @@ function updateHealthStatus(p,role){
     'HP '+health+'/'+G.SURVIVOR_HEALTH+(protection>0&&state.phase==='playing'?' · SAFE '+(Math.ceil(protection*10-1e-8)/10).toFixed(1)+'s':'');
  el.style.color=p?.alive&&role==='survivor'?(protection>0&&state.phase==='playing'?'#9ce4db':health<G.SURVIVOR_HEALTH?'#f37877':'#bdd2bc'):'#bdd2bc';
 }
-function updateHud(){if(!state||state.phase==='lobby')return;const raw=me(),p=raw?visualPlayer(raw):null,r=state.role,remain=Math.ceil(state.remaining);$('timer').textContent=[Math.floor(remain/60),remain%60].map(n=>String(n).padStart(2,'0')).join(':');$('roleTag').textContent=r==='killer'?'KILLER':'SURVIVOR';$('roleTag').classList.toggle('killer',r==='killer');$('revealed').textContent=state.revealed?'KILLER REVEALED':'KILLER HIDDEN';$('revealed').classList.toggle('danger',state.revealed);$('alive').textContent=(state.players.filter(q=>q.alive).length-(state.players.some(q=>q.alive&&q.killer)?1:state.revealed||state.phase==='ended'?0:1))+' survivors left';
+function updateHud(){if(!state||state.phase==='lobby'||state.phase==='selecting')return;const raw=me(),p=raw?visualPlayer(raw):null,r=state.role,remain=Math.ceil(state.remaining);$('timer').textContent=[Math.floor(remain/60),remain%60].map(n=>String(n).padStart(2,'0')).join(':');$('roleTag').textContent=r==='killer'?'KILLER':'SURVIVOR';$('roleTag').classList.toggle('killer',r==='killer');$('revealed').textContent=state.revealed?'KILLER REVEALED':'KILLER HIDDEN';$('revealed').classList.toggle('danger',state.revealed);$('alive').textContent=(state.players.filter(q=>q.alive).length-(state.players.some(q=>q.alive&&q.killer)?1:state.revealed||state.phase==='ended'?0:1))+' survivors left';
 if(hudKeys!==state.found){hudKeys=state.found;$('keyIcons').innerHTML=Array.from({length:G.PARTS},(_,i)=>'<b class="'+(i<state.found?'found':'')+'">◆</b>').join('')+'<span>'+state.found+'/'+G.PARTS+'</span>';}
 $('objectiveText').textContent=state.crucifix.flight?'Crucifix in flight':state.crucifix.holder?'Crucifix claimed':state.crucifix.available?'Crucifix ready to recover':state.found===G.PARTS?'Crucifix expended':'Find the key fragments';updateHealthStatus(p,r);$('stamina').style.width=(p?.stamina||0)+'%';show('dashMeter',r==='killer');$('dashText').textContent=!state.revealed?'DASH LOCKED':p?.dashTime>0?'DASHING':p?.dashRecover>0?'RECOVERING':p?.dashCd>0?'DASH '+p.dashCd.toFixed(1)+'s':'DASH READY · RMB';$('dashBar').style.width=state.revealed?100*clamp(1-(p?.dashCd||0)/G.DASH_COOLDOWN,0,1)+'%':'0%';$('mission').textContent=r==='killer'?state.revealed?'Right-click to dash. Swing after recovery.':'Blend in. Your first elimination reveals you.':p?.crucifix?'Aim and left-click / SPACE to throw the crucifix.':'Find the fragments. Stay alive.';
 const ev=state.events.map(e=>e.id).join(',');if(ev!==eventVersion){eventVersion=ev;$('feed').innerHTML=state.events.slice(0,4).map(e=>'<div class="event '+esc(e.type)+'">'+esc(e.text)+'</div>').join('')}
@@ -375,10 +429,15 @@ function drawHuntGuide(v){
 }
 function frame(now){
  const dt=clamp((now-lastFrame)/1000,0,.05);lastFrame=now;
- if(mode==='local'&&local&&state?.phase==='playing'){
-  G.setInput(local.players.find(p=>p.id===playerId),readInput(),++seq);G.tick(local,dt);state=G.snapshot(local,playerId);
-  if(now-lastHud>=100||state.phase==='ended'){lastHud=now;updateHud()}
+ if(mode==='local'&&local&&(state?.phase==='playing'||state?.phase==='selecting')){
+  const before=state.phase;
+  if(before==='playing')G.setInput(local.players.find(p=>p.id===playerId),readInput(),++seq);
+  G.tick(local,dt);state=G.snapshot(local,playerId);
+  if(state.phase==='selecting')updateSelection();
+  else if(before==='selecting'){gameView();lastHud=now;updateHud()}
+  else if(now-lastHud>=100||state.phase==='ended'){lastHud=now;updateHud()}
  }else if(mode==='online'&&state?.phase==='playing')predictFrame(dt,now);
+ else if(mode==='online'&&state?.phase==='selecting')updateSelection();
  try{sfxTick(now)}catch(_){sfxReset(true)}
  // No animation or canvas work while the menu or a background tab is hidden.
  if(!document.hidden)render(now/1000);requestAnimationFrame(frame)
@@ -410,21 +469,7 @@ function stopLive() {
 function liveApply(next, rtt) {
     const before = state?.phase;
     acceptSnapshot(next, rtt || 0);
-    if (state.phase === 'lobby') {
-        if (before !== 'lobby') {
-            show('result', false);
-            show('game', false);
-            show('lobby');
-        }
-        renderLobby();
-    } else {
-        if (before === 'lobby' || $('game').hidden) gameView();
-        const now = performance.now();
-        if (before !== state.phase || now - lastHud >= 100) {
-            lastHud = now;
-            updateHud();
-        }
-    }
+    routeRoundView(before,true);
 }
 
 // Use the existing HTTP connection if WebSockets are unavailable.

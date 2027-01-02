@@ -4,12 +4,35 @@
 <div id="app">
 <header><div class="brand"><span class="brandmark">✦</span><div>CRUCIFIX <small>YC STUDIO</small></div></div><div class="header-right"><span id="connection"><i></i> Offline</span><button id="leave" class="quiet" hidden>Leave match</button></div></header>
 <main id="menu">
- <section class="hero"><div class="eyebrow"><span></span> ASYMMETRIC SURVIVAL HORROR</div><h1>CRUCI<span>FIX</span></h1><p class="tagline">Trust no one.</p><p class="intro">One of you is the killer. Survive twelve minutes, or find the shattered key and unlock the relic before the last light fades.</p><div class="actions"><button id="play" class="primary">Play with bots <span>↗</span></button><button id="online" class="secondary">Online multiplayer <span>→</span></button></div><div class="smallmeta">12 MIN ROUNDS <b>·</b> 1 HIDDEN KILLER <b>·</b> 2 PATHS TO VICTORY</div></section>
+ <section class="hero"><div class="eyebrow"><span></span> ASYMMETRIC SURVIVAL HORROR</div><h1>CRUCI<span>FIX</span></h1><p class="tagline">Trust no one.</p><p class="intro">One of you is the killer. Survive twelve minutes, or find the shattered key and unlock the relic before the last light fades.</p><div class="actions"><button id="play" class="primary">Play with bots <span>↗</span></button><button id="online" class="secondary">Online multiplayer <span>→</span></button></div><div class="smallmeta">12 MIN ROUNDS <b>·</b> 1 HIDDEN KILLER <b>·</b> 2 PATHS TO VICTORY</div>
+ <a class="community-link" href="https://whatsapp.com/channel/0029Vb9xK2AHrDZivwaWUQ3v" target="_blank" rel="noopener noreferrer" aria-label="Follow CRUCIFIX on WhatsApp (opens in a new tab)">
+  <div class="community-copy"><strong>Follow on WhatsApp</strong><span>Game updates and announcements</span></div><span class="community-arrow" aria-hidden="true">↗</span>
+ </a>
+ </section>
  <div class="hero-art"><div class="art-glow"></div><canvas id="art" width="640" height="520" aria-hidden="true"></canvas><div class="art-caption"><span>THE RELIC</span><i></i> THE SANCTUARY</div></div>
  <section class="rules"><article><div class="rule-icon">◈</div><h3>Deception</h3><p>Every player looks the same. The scythe appears only after the killer’s first elimination.</p></article><article><div class="rule-icon">⌛</div><h3>The hunt</h3><p>Stay alive until dawn. The revealed killer can dash to close the distance.</p></article><article><div class="rule-icon">✚</div><h3>The crucifix</h3><p>Recover three key fragments, unlock the crucifix in the sanctuary, and banish the killer.</p></article></section>
 </main>
 <section id="setup" class="overlay" hidden><div class="dialog"><button class="close" id="closeSetup" aria-label="Close">×</button><div class="eyebrow" id="setupTag">PRACTICE</div><h2 id="setupTitle">Enter the sanctuary</h2><p id="setupDesc">Set up a round with computer-controlled opponents.</p><label>Display name<input id="name" maxlength="18" value="Player" autocomplete="nickname"></label><div id="localFields"><label>Choose a role<select id="role"><option value="random">Random</option><option value="survivor">Survivor</option><option value="killer">Killer</option></select></label><label>Total players<select id="count"><option>4</option><option selected>6</option><option>8</option><option>10</option></select></label><button id="localStart" class="primary full">Start round</button></div><div id="onlineFields" hidden><label>Multiplayer server URL<input id="server" placeholder="https://your-server.example"></label><p class="hint">Run the included Node server, then enter its address. If this game is served by that server, leave this blank.</p><button id="create" class="primary full">Create room</button><div class="joinrow"><input id="roomCode" maxlength="6" placeholder="ROOM CODE" aria-label="Room code"><button id="join" class="secondary">Join room</button></div></div><div id="error" role="status"></div></div></section>
 <section id="lobby" class="overlay" hidden><div class="dialog"><div class="eyebrow">MULTIPLAYER LOBBY</div><h2>Room <span id="lobbyCode"></span></h2><p>Share the room code with your friends. The host starts the round.</p><div id="lobbyList"></div><label id="fillLabel"><input type="checkbox" id="fillBots" checked> Fill empty seats with bots (6 total)</label><button id="startOnline" class="primary full">Start round</button><button id="exitLobby" class="secondary full">Leave room</button><p class="hint" id="lobbyStatus"></p></div></section>
+<section id="selection" class="overlay selection-overlay" hidden>
+ <div id="selectionPanel" class="selection-panel" role="dialog" aria-modal="true" aria-labelledby="selectionTitle">
+  <div class="eyebrow">ROLE SELECTION</div>
+  <h2 id="selectionTitle">Choosing the killer</h2>
+  <p id="selectionCount" class="selection-count"></p>
+  <div class="selection-display">
+   <div id="selectionRoll" class="selection-roll" aria-hidden="true">
+    <div id="selectionPrev" class="selection-neighbor"></div>
+    <div id="selectionName" class="selection-name"></div>
+    <div id="selectionNext" class="selection-neighbor"></div>
+   </div>
+   <div id="selectionOutcome" class="selection-outcome" hidden><span>✦</span><strong id="selectionRole" role="status" aria-live="polite"></strong></div>
+  </div>
+  <p id="selectionCaption" class="selection-caption">The killer’s identity will remain hidden.</p>
+  <div class="selection-time"><span>Round begins in</span><strong id="selectionTime">5s</strong></div>
+  <div class="selection-track"><div id="selectionBar"></div></div>
+  <button id="selectionLeave" type="button" class="quiet">Return to menu</button>
+ </div>
+</section>
 <section id="game" hidden>
  <div class="hud"><div><div class="eyebrow">THE SANCTUARY</div><div id="roleTag" class="role">SURVIVOR</div></div><div class="clock"><small>TIME UNTIL DAWN</small><strong id="timer">12:00</strong></div><div class="hud-right"><div id="revealed" class="reveal">KILLER HIDDEN</div><div id="alive">6 survivors</div></div></div>
  <div class="arena"><canvas id="world" tabindex="0" aria-label="Game arena"></canvas><div class="vignette"></div><div id="objective" class="objective"><div class="eyebrow">SURVIVOR OBJECTIVE</div><div id="keyIcons" class="keys">◆ ◆ ◆ <span>0/3</span></div><div id="objectiveText">Find the key fragments</div></div><div id="feed" class="feed"></div><div id="prompt" class="prompt"></div><div id="mini" class="minimap"><canvas id="map" width="174" height="116"></canvas></div><div class="statusline"><span id="playerStatus">ALIVE</span><div class="meter"><span>STAMINA</span><div class="bar"><i id="stamina"></i></div></div><div class="meter" id="dashMeter" hidden><span id="dashText">DASH</span><div class="bar"><i id="dashBar"></i></div></div></div></div>

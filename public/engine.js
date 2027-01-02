@@ -1,9 +1,10 @@
 (function(root,factory){const v=factory();if(typeof module!=='undefined'&&module.exports)module.exports=v;else root.Game=v;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-// CRUCIFIX v0.11.0 — synchronized interactive doors.
+// CRUCIFIX v0.12.0 — private pre-round role selection.
 const T=64,C=75,R=48,W=T*C,H=T*R,DURATION=720,PARTS=10,MAX=10;
 const COLLECT_TIME=5,HINT_INTERVAL=180,HINT_DURATION=20;
 const DOOR_HOLD=1,DOOR_REACH=56,DOOR_THICKNESS=12;
+const SELECTION_DURATION=5,ROLE_REVEAL_DURATION=2;
 const WALK_SPEED=151,SURVIVOR_SPRINT=245,KILLER_SPRINT=205;
 const SURVIVOR_DRAIN=20,KILLER_DRAIN=12,STAMINA_REGEN=17,EXHAUSTION_RESET=25;
 const DASH_COOLDOWN=6,DASH_DURATION=.23,DASH_SPEED=560,DASH_RECOVERY=.32;
@@ -201,11 +202,26 @@ function doorAction(g,p){
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function note(g,text,type='normal'){g.events.unshift({id:++g.eventId,text,type,t:g.remaining});g.events=g.events.slice(0,7)}
 function player(id,name,bot=false){return {id,name,bot,x:0,y:0,alive:true,killer:false,health:SURVIVOR_HEALTH,protectedFor:0,angle:0,stamina:100,attackCd:0,dashCd:0,dashTime:0,dashRecover:0,dashAngle:0,exhausted:false,attackFx:0,crucifix:false,input:{},lastSeq:-1,ai:{},moving:false,collectId:null,collectTime:0,doorId:null,doorTime:0,doorExpected:0,doorLatch:false}}
-function create(code='LOCAL'){return {code,players:[],phase:'lobby',remaining:DURATION,revealed:false,keys:[],found:0,crucifix:{...altar,available:false,holder:null,flight:null},huntUntil:null,doors:newDoors(),events:[],eventId:0,dead:[],winner:null,reason:'',host:null}}
+function create(code='LOCAL'){return {code,players:[],phase:'lobby',selectionRemaining:0,selectionDuration:0,remaining:DURATION,revealed:false,keys:[],found:0,crucifix:{...altar,available:false,holder:null,flight:null},huntUntil:null,doors:newDoors(),events:[],eventId:0,dead:[],winner:null,reason:'',host:null}}
 function addPlayer(g,id,name,bot=false){if(g.phase!=='lobby'||g.players.length>=MAX)return null;const p=player(id,name,bot);g.players.push(p);if(!g.host&&!bot)g.host=id;return p}
 const botNames=['Ash','Morgan','Rune','Wren','Sable','Vale','Rowan','Onyx','Hollow'];
 function fillBots(g,count){for(let i=0;g.players.length<count&&g.players.length<MAX;i++)addPlayer(g,'bot-'+i,botNames[i%botNames.length],true)}
-function start(g,forced=null){if(g.phase!=='lobby'||g.players.length<2)return false;const k=forced?g.players.find(p=>p.id===forced):null;const killer=k||g.players[Math.floor(Math.random()*g.players.length)];const spawn=shuffle(spots);g.players.forEach((p,i)=>{Object.assign(p,player(p.id,p.name,p.bot),spawn[i],{killer:p===killer})});g.phase='playing';g.remaining=DURATION;g.revealed=false;g.found=0;g.keys=pickKeySpots(spawn.slice(0,g.players.length)).map((s,i)=>({...s,id:i,taken:false}));g.crucifix={...altar,available:false,holder:null,flight:null};g.huntUntil=null;g.doors=newDoors();g.events=[];g.dead=[];g.winner=null;g.reason='';note(g,'The gates are sealed. Trust no one.');return true}
+function start(g,forced=null,selectionDuration=0){
+    if(g.phase!=='lobby'||g.players.length<2)return false;
+    const k=forced?g.players.find(p=>p.id===forced):null;
+    const killer=k||g.players[Math.floor(Math.random()*g.players.length)];
+    const spawn=shuffle(spots);
+    g.players.forEach((p,i)=>{Object.assign(p,player(p.id,p.name,p.bot),spawn[i],{killer:p===killer})});
+    g.selectionDuration=clamp(Number(selectionDuration)||0,0,SELECTION_DURATION);
+    g.selectionRemaining=g.selectionDuration;
+    g.phase=g.selectionDuration>0?'selecting':'playing';
+    g.remaining=DURATION;g.revealed=false;g.found=0;
+    g.keys=pickKeySpots(spawn.slice(0,g.players.length)).map((s,i)=>({...s,id:i,taken:false}));
+    g.crucifix={...altar,available:false,holder:null,flight:null};g.huntUntil=null;g.doors=newDoors();
+    g.events=[];g.dead=[];g.winner=null;g.reason='';
+    if(g.phase==='playing')note(g,'The gates are sealed. Trust no one.');
+    return true;
+}
 function setInput(p,i,seq){if(!p||!Number.isSafeInteger(seq)||seq<=p.lastSeq)return; p.lastSeq=seq;if(i.holdCollect!==true){resetDoorHold(p);p.doorLatch=false} p.input={x:clamp(Number(i.x)||0,-1,1),y:clamp(Number(i.y)||0,-1,1),angle:Number.isFinite(i.angle)?i.angle:0,sprint:!!i.sprint,attack:!!i.attack,dash:!!i.dash,interact:!!i.interact,holdCollect:i.holdCollect===true}}
 function end(g,winner,reason){g.phase='ended';g.winner=winner;g.reason=reason;note(g,reason,winner==='killer'?'danger':'success')}
 function eliminate(g,p,k){p.alive=false;p.health=0;p.protectedFor=0;p.moving=false;resetCollection(p);resetDoorHold(p);g.dead.push({x:p.x,y:p.y,name:p.name});if(p.crucifix){p.crucifix=false;g.crucifix.holder=null;g.crucifix.available=true;g.crucifix.x=p.x;g.crucifix.y=p.y;note(g,'The crucifix has been dropped.','gold')}
@@ -431,8 +447,19 @@ if(obstruction&&doorTarget(p,g.doors,obstruction.id)){
 }
 return {x:d>15?(waypoint.x-p.x)/d:0,y:d>15?(waypoint.y-p.y)/d:0,angle,sprint:run,attack:attackNow,dash,interact:!p.killer&&g.crucifix.available&&dist(p,g.crucifix)<60,holdCollect:false}}
 function tick(g,dt){
+    dt=clamp(dt,0,.1);
+    // Selection is a server-clock phase, not part of the 12-minute match.
+    if(g.phase==='selecting'){
+        g.selectionRemaining=Math.max(0,g.selectionRemaining-dt);
+        if(g.selectionRemaining<=1e-8){
+            g.selectionRemaining=0;g.phase='playing';
+            for(const p of g.players)p.input={};
+            note(g,'The gates are sealed. Trust no one.');
+        }
+        return;
+    }
     if(g.phase!=='playing')return;
-    dt=clamp(dt,0,.1);g.remaining=Math.max(0,g.remaining-dt);
+    g.remaining=Math.max(0,g.remaining-dt);
     if(g.remaining<=0){end(g,'survivors','Dawn has arrived. The survivors win.');return}
     // Decay all protection before attacks so a newly injured player receives
     // the full three seconds, regardless of iteration order.
@@ -459,7 +486,20 @@ function tick(g,dt){
 }
 function reset(g){const humans=g.players.filter(p=>!p.bot);Object.assign(g,create(g.code));for(const p of humans)addPlayer(g,p.id,p.name);return g}
 function snapshot(g,id){const me=g.players.find(p=>p.id===id),remaining=g.keys.filter(k=>!k.taken);
+    // Only the roster and one's own role leave the server during selection.
+    // The animation is cosmetic; no player receives the selected person's ID,
+    // spawn positions, keys, or role-specific equipment in this phase.
+    if(g.phase==='selecting'){
+        const locked=g.selectionRemaining<=ROLE_REVEAL_DURATION+1e-8;
+        return {code:g.code,phase:g.phase,selection:{duration:g.selectionDuration,remaining:g.selectionRemaining},
+            role:locked&&me?(me.killer?'killer':'survivor'):null,me:id,host:g.host,
+            remaining:DURATION,revealed:false,found:0,keys:[],keyHint:null,huntHint:null,
+            doors:newDoors(),doorAction:null,collection:null,
+            crucifix:{...altar,available:false,holder:null,flight:null},events:[],dead:[],winner:null,reason:'',
+            players:g.players.map(p=>({id:p.id,name:p.name,bot:p.bot,alive:true,killer:false,
+                x:0,y:0,angle:0,crucifix:false,moving:false,attackFx:0,dashTime:0}))};
+    }
 const nearby=g.phase==='playing'&&me?.alive?remaining.filter(k=>dist(me,k)<=475&&los(me,k,g.doors)):[];
 return {code:g.code,phase:g.phase,remaining:g.remaining,revealed:g.revealed,found:g.found,keys:nearby,keyHint:keySignal(g,me,remaining),huntHint:hunterSignal(g,me),doors:g.doors.slice(),doorAction:doorAction(g,me),collection:g.phase==='playing'&&me?.alive&&!me.killer&&me.collectTime>0&&remaining.some(k=>k.id===me.collectId)?{id:me.collectId,elapsed:me.collectTime,required:COLLECT_TIME}:null,crucifix:{...g.crucifix},events:g.events,dead:g.dead,winner:g.winner,reason:g.reason,host:g.host,me:id,role:g.phase==='lobby'?null:me?.killer?'killer':'survivor',players:g.players.map(p=>({id:p.id,name:p.name,bot:p.bot,x:p.x,y:p.y,alive:p.alive,angle:p.angle,crucifix:p.crucifix,moving:p.moving,attackFx:(!p.killer||g.revealed||p.id===id)?p.attackFx:0,dashTime:p.dashTime,killer:g.revealed||g.phase==='ended'||p.id===id?p.killer:false,...(p.id===id||me?.killer||g.revealed?{health:p.alive?p.health:0,protectedFor:p.alive?p.protectedFor:0}:{}),...(p.id===id?{stamina:p.stamina,exhausted:p.exhausted,attackCd:p.attackCd,dashCd:p.dashCd,dashAngle:p.dashAngle,dashRecover:p.dashRecover}:{})}))}}
-return {T,C,R,W,H,DURATION,PARTS,MAX,DOOR_HOLD,DOOR_REACH,doorDefs,doorPoint,doorTarget,blockingDoor,COLLECT_TIME,HINT_INTERVAL,HINT_DURATION,WALK_SPEED,SURVIVOR_SPRINT,KILLER_SPRINT,SURVIVOR_DRAIN,KILLER_DRAIN,STAMINA_REGEN,EXHAUSTION_RESET,DASH_COOLDOWN,DASH_DURATION,DASH_SPEED,DASH_RECOVERY,HUNT_DURATION,THROW_SPEED,THROW_RANGE,THROW_HIT_RADIUS,SURVIVOR_HEALTH,HIT_PROTECTION,SCYTHE_RANGE,SCYTHE_COOLDOWN,INJURY_BOOST_DURATION,INJURY_BOOST_MULTIPLIER,INJURY_STAMINA,advanceMotion,grid,rooms,altar,dist,los,free,create,addPlayer,fillBots,start,tick,setInput,snapshot,reset,end};
+return {T,C,R,W,H,DURATION,PARTS,MAX,DOOR_HOLD,DOOR_REACH,SELECTION_DURATION,ROLE_REVEAL_DURATION,doorDefs,doorPoint,doorTarget,blockingDoor,COLLECT_TIME,HINT_INTERVAL,HINT_DURATION,WALK_SPEED,SURVIVOR_SPRINT,KILLER_SPRINT,SURVIVOR_DRAIN,KILLER_DRAIN,STAMINA_REGEN,EXHAUSTION_RESET,DASH_COOLDOWN,DASH_DURATION,DASH_SPEED,DASH_RECOVERY,HUNT_DURATION,THROW_SPEED,THROW_RANGE,THROW_HIT_RADIUS,SURVIVOR_HEALTH,HIT_PROTECTION,SCYTHE_RANGE,SCYTHE_COOLDOWN,INJURY_BOOST_DURATION,INJURY_BOOST_MULTIPLIER,INJURY_STAMINA,advanceMotion,grid,rooms,altar,dist,los,free,create,addPlayer,fillBots,start,tick,setInput,snapshot,reset,end};
 });
